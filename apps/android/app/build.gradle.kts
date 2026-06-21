@@ -36,12 +36,19 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.jmail.android"
+        applicationId = "com.jkcmail.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
-        buildConfigField("String", "DEFAULT_SERVER_URL", "\"https://mail.jwenzel.net\"")
+        versionCode = 3
+        versionName = "0.1.1"
+        // Optional baked-in server for first launch. Leave unset for distributable builds so
+        // users enter their own jmail server; set `jmail.defaultServerUrl` in a local
+        // gradle.properties (or with -P) to pre-fill your own.
+        buildConfigField(
+            "String",
+            "DEFAULT_SERVER_URL",
+            "\"${(project.findProperty("jmail.defaultServerUrl") as String? ?: "").trim()}\"",
+        )
     }
 
     signingConfigs {
@@ -57,7 +64,13 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            // Bundle native debug symbols so Play can symbolicate native crashes/ANRs.
+            ndk { debugSymbolLevel = "FULL" }
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
             }

@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "JmailAndroid"
+rootProject.name = "jkcmail"
 include(":app")

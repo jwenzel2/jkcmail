@@ -50,6 +50,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -80,6 +81,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Inbox
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MarkEmailRead
 import androidx.compose.material.icons.filled.MarkEmailUnread
 import androidx.compose.material.icons.filled.Menu
@@ -93,6 +95,8 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Today
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -148,6 +152,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -155,6 +162,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.firebase.messaging.FirebaseMessaging
 import com.jmail.android.data.JmailApi
 import com.jmail.android.data.OutgoingAttachment
@@ -241,13 +251,14 @@ class MainActivity : ComponentActivity() {
 
     @Suppress("DEPRECATION")
     private fun registerPushDevice() {
-        runCatching {
-            FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
+        FirebaseMessaging.getInstance().token
+            .addOnSuccessListener { token ->
                 Thread {
                     runCatching { api.registerDevice(session.installationId, token) }
+                        .onFailure { android.util.Log.e("JmailPush", "registerDevice PUT failed", it) }
                 }.start()
             }
-        }
+            .addOnFailureListener { android.util.Log.e("JmailPush", "FCM getToken() failed", it) }
     }
 }
 
@@ -504,6 +515,22 @@ private fun AccountScreen(api: JmailApi, compose: (ComposeDraft) -> Unit) {
         }
     }
     val mailBusy = loading || loadingMore || bulkActionInFlight || messageActionUids.isNotEmpty()
+    // Refresh on every return to the foreground so newly-arrived mail (e.g. the
+    // message a push notification just announced) shows up without a manual
+    // pull. The initial load is already handled by the LaunchedEffect below, so
+    // skip the first resume to avoid a redundant fetch on cold start.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        var skipInitialResume = true
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (skipInitialResume) skipInitialResume = false
+                else refreshNonce++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     LaunchedEffect(Unit, folder, refreshNonce, activeSearch) {
         loading = true
         error = null
@@ -1275,6 +1302,7 @@ private fun AccountInfoRow(label: String, value: String) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AccountEditorScreen(
     api: JmailApi,
@@ -1288,12 +1316,13 @@ private fun AccountEditorScreen(
     var displayName by remember(accountId) { mutableStateOf(account?.cleanString("displayName").orEmpty()) }
     var protocol by remember(accountId) { mutableStateOf(account?.cleanString("protocol") ?: "imap") }
     var authType by remember(accountId) { mutableStateOf(account?.cleanString("authType") ?: "keycloak") }
-    var incomingHost by remember(accountId) { mutableStateOf(account?.cleanString("imapHost") ?: "mail.jwenzel.net") }
+    var incomingHost by remember(accountId) { mutableStateOf(account?.cleanString("imapHost").orEmpty()) }
     var incomingPort by remember(accountId) { mutableStateOf(account?.optInt("imapPort")?.takeIf { it > 0 }?.toString() ?: "993") }
-    var smtpHost by remember(accountId) { mutableStateOf(account?.cleanString("smtpHost") ?: "mail.jwenzel.net") }
+    var smtpHost by remember(accountId) { mutableStateOf(account?.cleanString("smtpHost").orEmpty()) }
     var smtpPort by remember(accountId) { mutableStateOf(account?.optInt("smtpPort")?.takeIf { it > 0 }?.toString() ?: "587") }
     var username by remember(accountId) { mutableStateOf(account?.cleanString("username").orEmpty()) }
     var secret by remember(accountId) { mutableStateOf("") }
+    var showSecret by remember(accountId) { mutableStateOf(false) }
     var notifications by remember(accountId) { mutableStateOf(accountSettings?.optBoolean("notifications", true) ?: true) }
     var leaveOnServer by remember(accountId) { mutableStateOf(accountSettings?.optBoolean("leaveOnServer", true) ?: true) }
     var status by remember { mutableStateOf<String?>(null) }
@@ -1305,150 +1334,244 @@ private fun AccountEditorScreen(
         incomingPort = if (next == "imap") "993" else "995"
     }
 
-    LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Button(close, enabled = !saving) { Text("Cancel") }
-                Button(
-                    enabled = !saving,
-                    onClick = {
-                        val emailText = email.trim()
-                        val incomingPortNumber = incomingPort.toIntOrNull()
-                        val smtpPortNumber = smtpPort.toIntOrNull()
-                        val usernameText = username.trim().ifBlank { emailText }
-                        when {
-                            emailText.isBlank() || !emailText.contains("@") -> {
-                                status = "Enter a valid email address."
-                                return@Button
-                            }
-                            incomingHost.isBlank() -> {
-                                status = "Enter an incoming mail host."
-                                return@Button
-                            }
-                            incomingPortNumber == null || incomingPortNumber <= 0 -> {
-                                status = "Enter a valid incoming port."
-                                return@Button
-                            }
-                            smtpHost.isBlank() -> {
-                                status = "Enter an SMTP host."
-                                return@Button
-                            }
-                            smtpPortNumber == null || smtpPortNumber <= 0 -> {
-                                status = "Enter a valid SMTP port."
-                                return@Button
-                            }
-                            usernameText.isBlank() -> {
-                                status = "Enter a username."
-                                return@Button
-                            }
-                            !editing && authType == "password" && secret.isBlank() -> {
-                                status = "Enter the account password or app password."
-                                return@Button
-                            }
-                        }
-                        if (editing && accountId == null) {
-                            status = "Account is missing its ID."
-                            return@Button
-                        }
-                        val body = JSONObject()
-                            .put("email", emailText)
-                            .put("displayName", displayName.trim().ifBlank { JSONObject.NULL })
-                            .put("protocol", protocol)
-                            .put("authType", authType)
-                            .put("imapHost", incomingHost.trim())
-                            .put("imapPort", incomingPortNumber)
-                            .put("smtpHost", smtpHost.trim())
-                            .put("smtpPort", smtpPortNumber)
-                            .put("username", usernameText)
-                            .put(
-                                "settings",
-                                JSONObject()
-                                    .put("notifications", notifications)
-                                    .put("syncIntervalMinutes", 15)
-                                    .put("signature", "")
-                                    .put("showRemoteImages", false)
-                                    .put("leaveOnServer", leaveOnServer)
-                                    .put("archiveFolder", JSONObject.NULL)
-                                    .put("sentFolder", JSONObject.NULL)
-                                    .put("trashFolder", JSONObject.NULL)
-                                    .put("junkFolder", JSONObject.NULL),
-                            )
-                        if (authType == "password" && secret.isNotBlank()) body.put("secret", secret)
-                        saving = true
-                        status = if (editing) "Saving account..." else "Adding account..."
-                        Thread {
-                            runCatching {
-                                if (editing) api.updateAccount(accountId ?: error("Account is missing its ID."), body) else api.addAccount(body)
-                            }
-                                .onSuccess { runOnMain { done(it) } }
-                                .onFailure {
-                                    runOnMain {
-                                        saving = false
-                                        status = it.message
-                                    }
-                                }
-                        }.start()
-                    },
-                ) { Text(if (saving) "Saving..." else "Save") }
+    fun submit() {
+        val emailText = email.trim()
+        val incomingPortNumber = incomingPort.toIntOrNull()
+        val smtpPortNumber = smtpPort.toIntOrNull()
+        val usernameText = username.trim().ifBlank { emailText }
+        when {
+            emailText.isBlank() || !emailText.contains("@") -> {
+                status = "Enter a valid email address."
+                return
+            }
+            incomingHost.isBlank() -> {
+                status = "Enter an incoming mail host."
+                return
+            }
+            incomingPortNumber == null || incomingPortNumber <= 0 -> {
+                status = "Enter a valid incoming port."
+                return
+            }
+            smtpHost.isBlank() -> {
+                status = "Enter an SMTP host."
+                return
+            }
+            smtpPortNumber == null || smtpPortNumber <= 0 -> {
+                status = "Enter a valid SMTP port."
+                return
+            }
+            usernameText.isBlank() -> {
+                status = "Enter a username."
+                return
+            }
+            !editing && authType == "password" && secret.isBlank() -> {
+                status = "Enter the account password or app password."
+                return
             }
         }
-        item { Text(if (editing) "Edit mail account" else "Add mail account", style = MaterialTheme.typography.headlineSmall) }
-        item { OutlinedTextField(email, { email = it }, Modifier.fillMaxWidth(), singleLine = true, enabled = !saving, label = { Text("Email address") }) }
-        item { OutlinedTextField(displayName, { displayName = it }, Modifier.fillMaxWidth(), singleLine = true, enabled = !saving, label = { Text("Display name") }) }
-        item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { selectProtocol("imap") }, enabled = !saving && protocol != "imap", modifier = Modifier.weight(1f)) {
-                    Text("IMAP")
-                }
-                Button(onClick = { selectProtocol("pop3") }, enabled = !saving && protocol != "pop3", modifier = Modifier.weight(1f)) {
-                    Text("POP3")
-                }
-            }
+        if (editing && accountId == null) {
+            status = "Account is missing its ID."
+            return
         }
-        item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { authType = "keycloak" }, enabled = !saving && authType != "keycloak", modifier = Modifier.weight(1f)) {
-                    Text("Keycloak")
-                }
-                Button(onClick = { authType = "password" }, enabled = !saving && authType != "password", modifier = Modifier.weight(1f)) {
-                    Text("Password")
-                }
+        val body = JSONObject()
+            .put("email", emailText)
+            .put("displayName", displayName.trim().ifBlank { JSONObject.NULL })
+            .put("protocol", protocol)
+            .put("authType", authType)
+            .put("imapHost", incomingHost.trim())
+            .put("imapPort", incomingPortNumber)
+            .put("smtpHost", smtpHost.trim())
+            .put("smtpPort", smtpPortNumber)
+            .put("username", usernameText)
+            .put(
+                "settings",
+                JSONObject()
+                    .put("notifications", notifications)
+                    .put("syncIntervalMinutes", 15)
+                    .put("signature", "")
+                    .put("showRemoteImages", false)
+                    .put("leaveOnServer", leaveOnServer)
+                    .put("archiveFolder", JSONObject.NULL)
+                    .put("sentFolder", JSONObject.NULL)
+                    .put("trashFolder", JSONObject.NULL)
+                    .put("junkFolder", JSONObject.NULL),
+            )
+        if (authType == "password" && secret.isNotBlank()) body.put("secret", secret)
+        saving = true
+        status = if (editing) "Saving account..." else "Adding account..."
+        Thread {
+            runCatching {
+                if (editing) api.updateAccount(accountId ?: error("Account is missing its ID."), body) else api.addAccount(body)
             }
-        }
-        item { OutlinedTextField(incomingHost, { incomingHost = it }, Modifier.fillMaxWidth(), singleLine = true, enabled = !saving, label = { Text(if (protocol == "imap") "IMAP host" else "POP3 host") }) }
-        item { OutlinedTextField(incomingPort, { incomingPort = it }, Modifier.fillMaxWidth(), singleLine = true, enabled = !saving, label = { Text(if (protocol == "imap") "IMAP port" else "POP3 port") }) }
-        item { OutlinedTextField(smtpHost, { smtpHost = it }, Modifier.fillMaxWidth(), singleLine = true, enabled = !saving, label = { Text("SMTP host") }) }
-        item { OutlinedTextField(smtpPort, { smtpPort = it }, Modifier.fillMaxWidth(), singleLine = true, enabled = !saving, label = { Text("SMTP port") }) }
-        item { OutlinedTextField(username, { username = it }, Modifier.fillMaxWidth(), singleLine = true, enabled = !saving, label = { Text("Username") }, placeholder = { Text("Defaults to email address") }) }
-        if (authType == "password") {
-            item {
+                .onSuccess { runOnMain { done(it) } }
+                .onFailure {
+                    runOnMain {
+                        saving = false
+                        status = it.message
+                    }
+                }
+        }.start()
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(if (editing) "Edit mail account" else "Add mail account") },
+                navigationIcon = {
+                    IconButton(onClick = close, enabled = !saving) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Cancel")
+                    }
+                },
+                actions = {
+                    TextButton(onClick = { submit() }, enabled = !saving) {
+                        Text(if (saving) "Saving..." else "Save")
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        Column(
+            Modifier
+                .padding(padding)
+                .fillMaxSize()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            SettingsCard(Icons.Default.Email, "Identity") {
                 OutlinedTextField(
-                    secret,
-                    { secret = it },
+                    email,
+                    { email = it },
                     Modifier.fillMaxWidth(),
                     singleLine = true,
                     enabled = !saving,
-                    label = { Text("Password or app password") },
-                    placeholder = { if (editing) Text("Leave blank to keep current secret") },
+                    label = { Text("Email address") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                )
+                OutlinedTextField(
+                    displayName,
+                    { displayName = it },
+                    Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    enabled = !saving,
+                    label = { Text("Display name") },
                 )
             }
-        } else {
-            item { Text("Keycloak auth uses your signed-in jmail identity. No account password is stored on this device.") }
-        }
-        item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Enable notifications")
-                Switch(checked = notifications, onCheckedChange = { notifications = it }, enabled = !saving)
+            SettingsCard(Icons.Default.Dns, "Servers") {
+                Text(
+                    "Protocol",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    listOf("imap" to "IMAP", "pop3" to "POP3").forEachIndexed { index, (value, label) ->
+                        SegmentedButton(
+                            selected = protocol == value,
+                            onClick = { selectProtocol(value) },
+                            enabled = !saving,
+                            shape = SegmentedButtonDefaults.itemShape(index, 2),
+                        ) { Text(label) }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        incomingHost,
+                        { incomingHost = it },
+                        Modifier.weight(1f),
+                        singleLine = true,
+                        enabled = !saving,
+                        label = { Text(if (protocol == "imap") "IMAP host" else "POP3 host") },
+                    )
+                    OutlinedTextField(
+                        incomingPort,
+                        { incomingPort = it },
+                        Modifier.width(110.dp),
+                        singleLine = true,
+                        enabled = !saving,
+                        label = { Text("Port") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    )
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        smtpHost,
+                        { smtpHost = it },
+                        Modifier.weight(1f),
+                        singleLine = true,
+                        enabled = !saving,
+                        label = { Text("SMTP host") },
+                    )
+                    OutlinedTextField(
+                        smtpPort,
+                        { smtpPort = it },
+                        Modifier.width(110.dp),
+                        singleLine = true,
+                        enabled = !saving,
+                        label = { Text("Port") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    )
+                }
             }
-        }
-        item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Leave mail on server")
-                Switch(checked = leaveOnServer, onCheckedChange = { leaveOnServer = it }, enabled = !saving)
+            SettingsCard(Icons.Default.Lock, "Authentication") {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    listOf("keycloak" to "Keycloak", "password" to "Password").forEachIndexed { index, (value, label) ->
+                        SegmentedButton(
+                            selected = authType == value,
+                            onClick = { authType = value },
+                            enabled = !saving,
+                            shape = SegmentedButtonDefaults.itemShape(index, 2),
+                        ) { Text(label) }
+                    }
+                }
+                OutlinedTextField(
+                    username,
+                    { username = it },
+                    Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    enabled = !saving,
+                    label = { Text("Username") },
+                    placeholder = { Text("Defaults to email address") },
+                )
+                if (authType == "password") {
+                    OutlinedTextField(
+                        secret,
+                        { secret = it },
+                        Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        enabled = !saving,
+                        label = { Text("Password or app password") },
+                        placeholder = { if (editing) Text("Leave blank to keep current secret") },
+                        visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        trailingIcon = {
+                            IconButton(onClick = { showSecret = !showSecret }, enabled = !saving) {
+                                Icon(
+                                    if (showSecret) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    if (showSecret) "Hide password" else "Show password",
+                                )
+                            }
+                        },
+                    )
+                } else {
+                    Text(
+                        "Keycloak auth uses your signed-in jmail identity. No account password is stored on this device.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
-        }
-        status?.let {
-            item {
+            SettingsCard(Icons.Default.Settings, "Options") {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Enable notifications", modifier = Modifier.weight(1f))
+                    Switch(checked = notifications, onCheckedChange = { notifications = it }, enabled = !saving)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Leave mail on server", modifier = Modifier.weight(1f))
+                    Switch(checked = leaveOnServer, onCheckedChange = { leaveOnServer = it }, enabled = !saving)
+                }
+            }
+            status?.let {
                 Text(
                     it,
                     color = if (it == "Adding account..." || it == "Saving account...") {
@@ -1458,6 +1581,7 @@ private fun AccountEditorScreen(
                     },
                 )
             }
+            Box(Modifier.height(8.dp))
         }
     }
 }
@@ -3099,6 +3223,16 @@ private fun SettingsScreen(api: JmailApi, registerPush: () -> Unit, onThemeChang
         }
         SettingsCard(Icons.Default.Dns, "Server") {
             Text(api.configuredServerUrl ?: "Not configured", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "This is the jmail server that provides your identity, mail, and push. " +
+                    "Changing it signs you out so you can connect to a different server and sign in through its Keycloak.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(onClick = logout) {
+                Icon(Icons.Default.Dns, null, modifier = Modifier.size(18.dp))
+                Text("Change server", modifier = Modifier.padding(start = 8.dp))
+            }
         }
         SettingsCard(Icons.Default.Notifications, "Push notifications") {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {

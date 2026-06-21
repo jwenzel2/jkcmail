@@ -20,7 +20,10 @@ class JmailMessagingService : FirebaseMessagingService() {
     override fun onNewToken(token: String) {
         val session = SessionStore(this)
         if (session.serverUrl == null || !session.isSignedIn || !session.notificationsEnabled) return
-        Thread { runCatching { JmailApi(session).registerDevice(session.installationId, token) } }.start()
+        Thread {
+            runCatching { JmailApi(session).registerDevice(session.installationId, token) }
+                .onFailure { android.util.Log.e("JmailPush", "onNewToken registerDevice PUT failed", it) }
+        }.start()
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
@@ -33,7 +36,7 @@ class JmailMessagingService : FirebaseMessagingService() {
         val manager = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL, "New mail", NotificationManager.IMPORTANCE_DEFAULT),
+                NotificationChannel(CHANNEL, "New mail", NotificationManager.IMPORTANCE_HIGH),
             )
         }
         val data = message.data
@@ -52,6 +55,10 @@ class JmailMessagingService : FirebaseMessagingService() {
             .setContentText(data["subject"] ?: data["preview"] ?: "")
             .setContentIntent(contentIntent)
             .setAutoCancel(true)
+            // PRIORITY_HIGH + a message category drive the heads-up banner on
+            // pre-O devices, where the channel importance doesn't apply.
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .build()
         manager.notify((data["messageId"] ?: System.currentTimeMillis().toString()).hashCode(), notification)
     }
