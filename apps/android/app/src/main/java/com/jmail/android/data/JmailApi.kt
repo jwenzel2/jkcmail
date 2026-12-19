@@ -102,9 +102,19 @@ class JmailApi(private val session: SessionStore) {
             "/api/mail/messages?folder=${encode(folder)}&page=$page&pageSize=$pageSize" +
                 if (fresh) "&refresh=1" else "",
         )
-    /** Subject, body, To and From matches (each message once) plus matching contacts. */
-    fun searchGrouped(folder: String, query: String): JSONObject =
-        request("/api/mail/search/grouped?folder=${encode(folder)}&q=${encode(query)}")
+    /** Subject, To and From matches (each message once) plus matching contacts. Quick. */
+    fun searchHeaders(folder: String, query: String): JSONObject =
+        request("/api/mail/search/grouped?folder=${encode(folder)}&q=${encode(query)}&fields=subject,to,from")
+
+    /**
+     * Message-body matches. The mail server reads every message when it has no
+     * full-text index, so this gets a long time limit.
+     */
+    fun searchBodies(folder: String, query: String): JSONObject =
+        request(
+            "/api/mail/search/grouped?folder=${encode(folder)}&q=${encode(query)}&fields=body&contacts=0",
+            readTimeoutMs = 180_000,
+        )
 
     fun searchMessages(folder: String, query: String): JSONArray =
         arrayField(request("/api/mail/search?folder=${encode(folder)}&q=${encode(query)}"), "messages")
@@ -282,8 +292,9 @@ class JmailApi(private val session: SessionStore) {
         method: String = "GET",
         body: JSONObject? = null,
         authenticated: Boolean = true,
+        readTimeoutMs: Int = 30_000,
     ): JSONObject {
-        val text = requestText(path, method, body, authenticated).trim()
+        val text = requestText(path, method, body, authenticated, readTimeoutMs).trim()
         if (text.isBlank()) return JSONObject()
         return runCatching { JSONObject(text) }.getOrElse { error("Server returned invalid JSON.") }
     }
@@ -312,9 +323,10 @@ class JmailApi(private val session: SessionStore) {
         method: String = "GET",
         body: JSONObject? = null,
         authenticated: Boolean = true,
+        readTimeoutMs: Int = 30_000,
     ): String {
         if (authenticated && path != "/api/v1/mobile/token") renewMobileTokenIfNeeded()
-        val connection = openConnection(path)
+        val connection = openConnection(path, readTimeoutMs)
         connection.requestMethod = method
         connection.setRequestProperty("Accept", "application/json")
         if (authenticated) connection.setRequestProperty("Authorization", "Bearer $accessToken")
@@ -351,11 +363,11 @@ class JmailApi(private val session: SessionStore) {
         renewMobileToken()
     }
 
-    private fun openConnection(path: String): HttpURLConnection {
+    private fun openConnection(path: String, readTimeoutMs: Int = 30_000): HttpURLConnection {
         val url = if (path.startsWith("http://") || path.startsWith("https://")) path else "$serverUrl$path"
         return (URI.create(url).toURL().openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
-            readTimeout = 30_000
+            readTimeout = readTimeoutMs
         }
     }
 

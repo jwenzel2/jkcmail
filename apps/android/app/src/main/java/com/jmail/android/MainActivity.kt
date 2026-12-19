@@ -102,6 +102,7 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Card
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -198,6 +199,7 @@ import com.jmail.android.ui.referencedCids
 import com.jmail.android.data.OutgoingAttachment
 import com.jmail.android.data.SessionStore
 import com.jmail.android.data.SessionStore.Companion.normalizeServerUrl
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -611,6 +613,8 @@ private fun AccountScreen(
     var searchQuery by remember { mutableStateOf("") }
     var searchGroupOf by remember { mutableStateOf(mapOf<Int, String>()) }
     var searchContacts by remember { mutableStateOf(listOf<JSONObject>()) }
+    var searchingBodies by remember { mutableStateOf(false) }
+    var bodySearchError by remember { mutableStateOf<String?>(null) }
     val focusManager = LocalFocusManager.current
     var mailFilter by remember { mutableStateOf(MailFilter.All) }
     var selectingMessages by remember { mutableStateOf(false) }
@@ -684,7 +688,12 @@ private fun AccountScreen(
                 hasMoreMessages = currentPage * pageSize < total
             }.onFailure { error = it.message }
         } else {
-            runCatching { withContext(Dispatchers.IO) { api.searchGrouped(folder, activeSearch) } }
+            // Subject, To and From come back quickly and show first; the body
+            // search can take much longer, so its matches are merged in after.
+            searchingBodies = false
+            bodySearchError = null
+            var headersLoaded = false
+            runCatching { withContext(Dispatchers.IO) { api.searchHeaders(folder, activeSearch) } }
                 .onSuccess { result ->
                     val found = mutableListOf<JSONObject>()
                     val groupOf = mutableMapOf<Int, String>()
@@ -703,7 +712,35 @@ private fun AccountScreen(
                     messages.addAll(found)
                     currentPage = 1
                     hasMoreMessages = false
-                }.onFailure { error = it.message }
+                    headersLoaded = true
+                }.onFailure { if (it is CancellationException) throw it else error = it.message }
+            loading = false
+            if (headersLoaded) {
+                searchingBodies = true
+                try {
+                    val result = withContext(Dispatchers.IO) { api.searchBodies(folder, activeSearch) }
+                    val bodyMatches = result.optJSONArray("body")?.objects().orEmpty()
+                    val groupOf = searchGroupOf.toMutableMap()
+                    bodyMatches.forEach { message ->
+                        val uid = message.messageUid() ?: return@forEach
+                        when (groupOf[uid]) {
+                            null -> {
+                                groupOf[uid] = "body"
+                                messages.add(message)
+                            }
+                            // Body outranks To and From.
+                            "to", "from" -> groupOf[uid] = "body"
+                        }
+                    }
+                    searchGroupOf = groupOf
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    bodySearchError = failure.message ?: "Message contents search failed."
+                } finally {
+                    searchingBodies = false
+                }
+            }
         }
         loading = false
     }
@@ -959,6 +996,7 @@ private fun AccountScreen(
                     Text(
                         when {
                             messages.isEmpty() && activeSearch.isBlank() -> "No messages"
+                            messages.isEmpty() && searchingBodies -> "No subject, To or From matches yet"
                             messages.isEmpty() && searchContacts.isNotEmpty() -> "No messages match \"$activeSearch\""
                             messages.isEmpty() -> "No messages or contacts match \"$activeSearch\""
                             else -> "No ${mailFilter.label.lowercase()} messages"
@@ -1197,6 +1235,25 @@ private fun AccountScreen(
                     }
                 }
             }
+            }
+            if (activeSearch.isNotBlank() && searchingBodies) {
+                item {
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text(
+                            "Searching message contents…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            if (activeSearch.isNotBlank() && !searchingBodies) {
+                bodySearchError?.let { item { Text("Message contents: $it", color = MaterialTheme.colorScheme.error) } }
             }
             if (activeSearch.isNotBlank() && !loading && searchContacts.isNotEmpty()) {
                 item { SearchSectionHeader("Contacts", searchContacts.size) }
