@@ -96,8 +96,12 @@ class JmailApi(private val session: SessionStore) {
         messages("INBOX")
     fun messages(folder: String): JSONArray =
         arrayField(messagePage(folder, 1, 50), "messages")
-    fun messagePage(folder: String, page: Int, pageSize: Int = 50): JSONObject =
-        request("/api/mail/messages?folder=${encode(folder)}&page=$page&pageSize=$pageSize")
+    /** [fresh] asks the server to skip its cached listing (an explicit refresh), so new mail shows at once. */
+    fun messagePage(folder: String, page: Int, pageSize: Int = 50, fresh: Boolean = false): JSONObject =
+        request(
+            "/api/mail/messages?folder=${encode(folder)}&page=$page&pageSize=$pageSize" +
+                if (fresh) "&refresh=1" else "",
+        )
     fun searchMessages(folder: String, query: String): JSONArray =
         arrayField(request("/api/mail/search?folder=${encode(folder)}&q=${encode(query)}"), "messages")
     fun message(folder: String, uid: Int): JSONObject =

@@ -183,6 +183,7 @@ import com.jmail.android.data.JmailApi
 import com.jmail.android.mail.authMethodLabel
 import com.jmail.android.mail.authSummary
 import com.jmail.android.push.JmailMessagingService
+import com.jmail.android.push.MailEvents
 import com.jmail.android.reminders.REMINDER_MINUTES_OPTIONS
 import com.jmail.android.reminders.ReminderCenter
 import com.jmail.android.reminders.ReminderScheduler
@@ -622,6 +623,14 @@ private fun AccountScreen(
         }
     }
     val mailBusy = loading || loadingMore || bulkActionInFlight || messageActionUids.isNotEmpty()
+    // A new-mail push reloads the list straight away when it's for this folder.
+    // Collected here, before the early returns below, so it also runs while a
+    // message is open.
+    LaunchedEffect(Unit) {
+        MailEvents.newMail.collect { arrivedIn ->
+            if (arrivedIn == folder && searchQuery.isBlank()) refreshNonce++
+        }
+    }
     // A tapped new-mail notification names the message to open.
     LaunchedEffect(openRequest) {
         val request = openRequest ?: return@LaunchedEffect
@@ -656,7 +665,7 @@ private fun AccountScreen(
         runCatching { withContext(Dispatchers.IO) { api.folders() } }.onSuccess { folders.replace(it) }
         if (activeSearch.isBlank()) {
             runCatching {
-                withContext(Dispatchers.IO) { api.messagePage(folder, 1) }
+                withContext(Dispatchers.IO) { api.messagePage(folder, 1, fresh = true) }
             }.onSuccess { page ->
                 val pageMessages = page.messagePageItems()
                 messages.replace(pageMessages)
@@ -1832,6 +1841,8 @@ private fun MessageDetailScreen(
         runCatching { withContext(Dispatchers.IO) { api.message(folder, uid) } }
             .onSuccess { message ->
                 detail = message
+                // Opening marks the message read on the server; show it read in the list too.
+                if (!summary.optBoolean("seen") && message.optBoolean("seen")) afterPatch { put("seen", true) }
                 val html = message.cleanString("html")
                 if (html != null) {
                     // Inline (cid:) images are message parts; embed them before rendering.

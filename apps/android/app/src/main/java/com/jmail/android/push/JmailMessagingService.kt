@@ -33,6 +33,10 @@ class JmailMessagingService : FirebaseMessagingService() {
             ReminderScheduler.syncAsync(this)
             return
         }
+        if (message.data["type"].let { it == null || it == "mail" }) {
+            // Reload an open mail list now; the server cleared its listing cache before pushing.
+            MailEvents.notifyNewMail(message.data["folder"] ?: "INBOX")
+        }
         if (!SessionStore(this).notificationsEnabled) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
