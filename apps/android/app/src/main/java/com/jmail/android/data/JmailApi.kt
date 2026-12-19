@@ -102,6 +102,10 @@ class JmailApi(private val session: SessionStore) {
             "/api/mail/messages?folder=${encode(folder)}&page=$page&pageSize=$pageSize" +
                 if (fresh) "&refresh=1" else "",
         )
+    /** Subject, body, To and From matches (each message once) plus matching contacts. */
+    fun searchGrouped(folder: String, query: String): JSONObject =
+        request("/api/mail/search/grouped?folder=${encode(folder)}&q=${encode(query)}")
+
     fun searchMessages(folder: String, query: String): JSONArray =
         arrayField(request("/api/mail/search?folder=${encode(folder)}&q=${encode(query)}"), "messages")
     fun message(folder: String, uid: Int): JSONObject =

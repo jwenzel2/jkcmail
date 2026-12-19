@@ -50,7 +50,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -603,7 +606,12 @@ private fun AccountScreen(
     var loadingMore by remember { mutableStateOf(false) }
     var currentPage by remember { mutableStateOf(1) }
     var hasMoreMessages by remember { mutableStateOf(false) }
+    // What's typed in the search box, and the search last submitted with Enter.
+    var searchInput by remember { mutableStateOf("") }
     var searchQuery by remember { mutableStateOf("") }
+    var searchGroupOf by remember { mutableStateOf(mapOf<Int, String>()) }
+    var searchContacts by remember { mutableStateOf(listOf<JSONObject>()) }
+    val focusManager = LocalFocusManager.current
     var mailFilter by remember { mutableStateOf(MailFilter.All) }
     var selectingMessages by remember { mutableStateOf(false) }
     var movingSelected by remember { mutableStateOf(false) }
@@ -639,6 +647,7 @@ private fun AccountScreen(
             messages.clear()
         }
         searchQuery = ""
+        searchInput = ""
         selected = JSONObject().put("uid", request.uid)
         onOpenHandled()
     }
@@ -675,9 +684,23 @@ private fun AccountScreen(
                 hasMoreMessages = currentPage * pageSize < total
             }.onFailure { error = it.message }
         } else {
-            runCatching { withContext(Dispatchers.IO) { api.searchMessages(folder, activeSearch) } }
-                .onSuccess {
-                    messages.replace(it)
+            runCatching { withContext(Dispatchers.IO) { api.searchGrouped(folder, activeSearch) } }
+                .onSuccess { result ->
+                    val found = mutableListOf<JSONObject>()
+                    val groupOf = mutableMapOf<Int, String>()
+                    SEARCH_GROUPS.forEach { (key, _) ->
+                        result.optJSONArray(key)?.objects()?.forEach { message ->
+                            val uid = message.messageUid() ?: return@forEach
+                            if (uid !in groupOf) {
+                                groupOf[uid] = key
+                                found += message
+                            }
+                        }
+                    }
+                    searchGroupOf = groupOf
+                    searchContacts = result.optJSONArray("contacts")?.objects().orEmpty()
+                    messages.clear()
+                    messages.addAll(found)
                     currentPage = 1
                     hasMoreMessages = false
                 }.onFailure { error = it.message }
@@ -886,17 +909,25 @@ private fun AccountScreen(
                 }
             }
             item {
+                // Typing only edits the box; Enter (the keyboard's search key) runs
+                // the search. The box stays enabled while mail loads so it never
+                // loses focus mid-word.
                 OutlinedTextField(
-                    searchQuery,
-                    { searchQuery = it },
+                    searchInput,
+                    { searchInput = it },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    enabled = !mailBusy,
                     shape = RoundedCornerShape(28.dp),
                     leadingIcon = { Icon(Icons.Default.Search, null) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = {
+                        val submitted = searchInput.trim()
+                        if (submitted == searchQuery) refreshNonce++ else searchQuery = submitted
+                        focusManager.clearFocus()
+                    }),
                     trailingIcon = {
-                        if (searchQuery.isNotBlank()) {
-                            IconButton(onClick = { searchQuery = "" }, enabled = !mailBusy) {
+                        if (searchInput.isNotEmpty() || searchQuery.isNotBlank()) {
+                            IconButton(onClick = { searchInput = ""; searchQuery = "" }) {
                                 Icon(Icons.Default.Close, "Clear search")
                             }
                         }
@@ -928,7 +959,8 @@ private fun AccountScreen(
                     Text(
                         when {
                             messages.isEmpty() && activeSearch.isBlank() -> "No messages"
-                            messages.isEmpty() -> "No messages match \"$activeSearch\""
+                            messages.isEmpty() && searchContacts.isNotEmpty() -> "No messages match \"$activeSearch\""
+                            messages.isEmpty() -> "No messages or contacts match \"$activeSearch\""
                             else -> "No ${mailFilter.label.lowercase()} messages"
                         },
                     )
@@ -1031,7 +1063,20 @@ private fun AccountScreen(
                     }
                 }
             }
-            items(visibleMessages) { message ->
+            // A search shows its matches grouped by the field that matched.
+            val sections: List<Pair<String?, List<JSONObject>>> =
+                if (activeSearch.isBlank()) {
+                    listOf(null to visibleMessages)
+                } else {
+                    SEARCH_GROUPS.map { (key, label) ->
+                        label to visibleMessages.filter { searchGroupOf[it.messageUid()] == key }
+                    }.filter { it.second.isNotEmpty() }
+                }
+            sections.forEach { (sectionLabel, sectionMessages) ->
+            if (sectionLabel != null) {
+                item { SearchSectionHeader(sectionLabel, sectionMessages.size) }
+            }
+            items(sectionMessages) { message ->
                 val seen = message.optBoolean("seen")
                 val flagged = message.optBoolean("flagged")
                 val hasAttachments = message.optBoolean("hasAttachments")
@@ -1152,6 +1197,40 @@ private fun AccountScreen(
                     }
                 }
             }
+            }
+            if (activeSearch.isNotBlank() && !loading && searchContacts.isNotEmpty()) {
+                item { SearchSectionHeader("Contacts", searchContacts.size) }
+                items(searchContacts) { contact ->
+                    val address = contact.optString("email")
+                    val name = contact.optString("displayName").ifBlank { address }
+                    Surface(
+                        onClick = { compose(ComposeDraft(to = address)) },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            SenderAvatar(label = name, selected = false, enabled = true, onClick = { compose(ComposeDraft(to = address)) })
+                            Column(Modifier.weight(1f)) {
+                                Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (address != name) {
+                                    Text(
+                                        address,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Icon(Icons.Default.Edit, "Write to $name", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
             if (hasMoreMessages && activeSearch.isBlank()) {
                 item {
                     Button(
@@ -1186,6 +1265,7 @@ private fun AccountScreen(
                     folder = it
                     selected = null
                     searchQuery = ""
+                    searchInput = ""
                     selectedMessageUids = emptySet()
                     selectingMessages = false
                     confirmingBulkDelete = false
@@ -1202,6 +1282,25 @@ private fun AccountScreen(
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 24.dp, bottom = 40.dp),
         )
     }
+}
+
+/** Search result groups, in display order: response key to heading. */
+private val SEARCH_GROUPS = listOf(
+    "subject" to "Subject",
+    "body" to "Message contents",
+    "to" to "To",
+    "from" to "From",
+)
+
+@Composable
+private fun SearchSectionHeader(label: String, count: Int) {
+    Text(
+        "$label ($count)",
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(top = 8.dp, start = 4.dp),
+    )
 }
 
 @Composable
