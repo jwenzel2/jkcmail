@@ -166,7 +166,31 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.firebase.messaging.FirebaseMessaging
+import android.widget.Toast
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.RepeatOn
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.jmail.android.data.EventInput
 import com.jmail.android.data.JmailApi
+import com.jmail.android.mail.authMethodLabel
+import com.jmail.android.mail.authSummary
+import com.jmail.android.push.JmailMessagingService
+import com.jmail.android.reminders.REMINDER_MINUTES_OPTIONS
+import com.jmail.android.reminders.ReminderCenter
+import com.jmail.android.reminders.ReminderScheduler
+import com.jmail.android.reminders.reminderLabel
+import com.jmail.android.ui.MessageHtmlBody
+import com.jmail.android.ui.embedInlineImages
+import com.jmail.android.ui.inlineParts
+import com.jmail.android.ui.referencedCids
 import com.jmail.android.data.OutgoingAttachment
 import com.jmail.android.data.SessionStore
 import com.jmail.android.data.SessionStore.Companion.normalizeServerUrl
@@ -202,6 +226,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var session: SessionStore
     private lateinit var api: JmailApi
     private var authCode by mutableStateOf<String?>(null)
+    private var openMessage by mutableStateOf<OpenMessageRequest?>(null)
+    private var openReminders by mutableStateOf(false)
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) registerPushDevice()
@@ -211,19 +237,55 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         session = SessionStore(this)
         api = JmailApi(session)
-        authCode = intent.data?.getQueryParameter("code")
+        readIntent(intent)
         setContent {
             var darkTheme by remember { mutableStateOf(session.darkTheme) }
             JmailTheme(darkTheme = darkTheme) {
-                JmailApp(session, api, authCode, ::registerPush, onThemeChanged = { darkTheme = it }, login = ::launchLogin)
+                JmailApp(
+                    session,
+                    api,
+                    authCode,
+                    ::registerPush,
+                    onThemeChanged = { darkTheme = it },
+                    login = ::launchLogin,
+                    openMessage = openMessage,
+                    onOpenMessageHandled = { openMessage = null },
+                    openReminders = openReminders,
+                    onOpenRemindersHandled = { openReminders = false },
+                )
             }
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        authCode = intent.data?.getQueryParameter("code")
+        setIntent(intent)
+        readIntent(intent)
     }
+
+    override fun onResume() {
+        super.onResume()
+        if (!session.isSignedIn) return
+        // Re-register on every return: the server may have been rebuilt (losing
+        // its device table) or FCM may have rotated the token since last time.
+        if (session.notificationsEnabled && hasNotificationPermission()) registerPushDevice()
+        ReminderScheduler.syncAsync(this)
+    }
+
+    private fun readIntent(intent: Intent) {
+        intent.data?.getQueryParameter("code")?.let { authCode = it }
+        val folder = intent.getStringExtra(JmailMessagingService.EXTRA_OPEN_FOLDER)
+        val uid = intent.getIntExtra(JmailMessagingService.EXTRA_OPEN_UID, 0)
+        if (!folder.isNullOrBlank() && uid > 0) openMessage = OpenMessageRequest(folder, uid)
+        if (intent.getBooleanExtra(ReminderScheduler.EXTRA_OPEN_REMINDERS, false)) openReminders = true
+        intent.removeExtra(JmailMessagingService.EXTRA_OPEN_FOLDER)
+        intent.removeExtra(JmailMessagingService.EXTRA_OPEN_UID)
+        intent.removeExtra(ReminderScheduler.EXTRA_OPEN_REMINDERS)
+    }
+
+    private fun hasNotificationPermission(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
     private fun launchLogin() {
         val uri = Uri.parse(api.loginUrl().toString())
@@ -325,10 +387,15 @@ private fun JmailApp(
     registerPush: () -> Unit,
     onThemeChanged: (Boolean) -> Unit,
     login: () -> Unit,
+    openMessage: OpenMessageRequest?,
+    onOpenMessageHandled: () -> Unit,
+    openReminders: Boolean,
+    onOpenRemindersHandled: () -> Unit,
 ) {
     var loggedIn by remember { mutableStateOf(session.isSignedIn) }
     var error by remember { mutableStateOf<String?>(null) }
     var exchangingAuthCode by remember { mutableStateOf(false) }
+    val context = LocalContext.current
     DisposableEffect(api) {
         api.onSessionExpired = { message ->
             runOnMain {
@@ -360,6 +427,7 @@ private fun JmailApp(
                         error = null
                         loggedIn = true
                         registerPush()
+                        ReminderScheduler.syncAsync(context)
                     }
                     exchangingAuthCode = false
                 }.onFailure {
@@ -372,7 +440,15 @@ private fun JmailApp(
         Onboarding(session, api, error, login)
     } else {
         LaunchedEffect(Unit) { registerPush() }
-        MainShell(api, registerPush, onThemeChanged) {
+        MainShell(
+            api,
+            registerPush,
+            onThemeChanged,
+            openMessage = openMessage,
+            onOpenMessageHandled = onOpenMessageHandled,
+            openReminders = openReminders,
+            onOpenRemindersHandled = onOpenRemindersHandled,
+        ) {
             session.clear()
             loggedIn = false
         }
@@ -445,11 +521,31 @@ private fun runOnMain(block: () -> Unit) {
     android.os.Handler(android.os.Looper.getMainLooper()).post(block)
 }
 
+private fun runOnMainDelayed(delayMs: Long, block: () -> Unit) {
+    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(block, delayMs)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MainShell(api: JmailApi, registerPush: () -> Unit, onThemeChanged: (Boolean) -> Unit, logout: () -> Unit) {
+private fun MainShell(
+    api: JmailApi,
+    registerPush: () -> Unit,
+    onThemeChanged: (Boolean) -> Unit,
+    openMessage: OpenMessageRequest?,
+    onOpenMessageHandled: () -> Unit,
+    openReminders: Boolean,
+    onOpenRemindersHandled: () -> Unit,
+    logout: () -> Unit,
+) {
     var destination by remember { mutableStateOf(Destination.Mail) }
     var composeDraft by remember { mutableStateOf<ComposeDraft?>(null) }
+    LaunchedEffect(openMessage) {
+        if (openMessage != null) {
+            composeDraft = null
+            destination = Destination.Mail
+        }
+    }
+    ReminderCenter(api, openRequested = openReminders, onOpenHandled = onOpenRemindersHandled)
     composeDraft?.let {
         ComposeScreen(api, it) { composeDraft = null }
         return
@@ -470,7 +566,12 @@ private fun MainShell(api: JmailApi, registerPush: () -> Unit, onThemeChanged: (
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
             when (destination) {
-                Destination.Mail -> AccountScreen(api, compose = { composeDraft = it })
+                Destination.Mail -> AccountScreen(
+                    api,
+                    compose = { composeDraft = it },
+                    openRequest = openMessage,
+                    onOpenHandled = onOpenMessageHandled,
+                )
                 Destination.Calendar -> CalendarScreen(api)
                 Destination.Contacts -> ContactsScreen(api, compose = { composeDraft = it })
                 Destination.Settings -> SettingsScreen(api, registerPush, onThemeChanged, logout)
@@ -481,7 +582,13 @@ private fun MainShell(api: JmailApi, registerPush: () -> Unit, onThemeChanged: (
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AccountScreen(api: JmailApi, compose: (ComposeDraft) -> Unit) {
+private fun AccountScreen(
+    api: JmailApi,
+    compose: (ComposeDraft) -> Unit,
+    openRequest: OpenMessageRequest? = null,
+    onOpenHandled: () -> Unit = {},
+) {
+    val context = LocalContext.current
     val accounts = remember { mutableStateListOf<JSONObject>() }
     val folders = remember { mutableStateListOf<JSONObject>() }
     val messages = remember { mutableStateListOf<JSONObject>() }
@@ -515,6 +622,17 @@ private fun AccountScreen(api: JmailApi, compose: (ComposeDraft) -> Unit) {
         }
     }
     val mailBusy = loading || loadingMore || bulkActionInFlight || messageActionUids.isNotEmpty()
+    // A tapped new-mail notification names the message to open.
+    LaunchedEffect(openRequest) {
+        val request = openRequest ?: return@LaunchedEffect
+        if (folder != request.folder) {
+            folder = request.folder
+            messages.clear()
+        }
+        searchQuery = ""
+        selected = JSONObject().put("uid", request.uid)
+        onOpenHandled()
+    }
     // Refresh on every return to the foreground so newly-arrived mail (e.g. the
     // message a push notification just announced) shows up without a manual
     // pull. The initial load is already handled by the LaunchedEffect below, so
@@ -609,7 +727,13 @@ private fun AccountScreen(api: JmailApi, compose: (ComposeDraft) -> Unit) {
                 }
         }.start()
     }
-    fun runBulkMessageAction(action: String, removeFromList: Boolean = false, targetFolder: String? = null, patch: (JSONObject.() -> Unit)? = null) {
+    fun runBulkMessageAction(
+        action: String,
+        removeFromList: Boolean = false,
+        targetFolder: String? = null,
+        patch: (JSONObject.() -> Unit)? = null,
+        onResult: ((JSONObject) -> Unit)? = null,
+    ) {
         if (bulkActionInFlight) return
         val uidSet = selectedMessageUids
         val uids = uidSet.toList()
@@ -618,8 +742,9 @@ private fun AccountScreen(api: JmailApi, compose: (ComposeDraft) -> Unit) {
         error = null
         Thread {
             runCatching { api.action(folder, uids, action, targetFolder) }
-                .onSuccess {
+                .onSuccess { result ->
                     runOnMain {
+                        onResult?.invoke(result)
                         if (removeFromList) messages.removeAll { it.messageUid() in uidSet }
                         patch?.let {
                             uids.forEach { uid -> replaceMessage(uid, patch) }
@@ -696,6 +821,7 @@ private fun AccountScreen(api: JmailApi, compose: (ComposeDraft) -> Unit) {
             summary = it,
             folder = folder,
             folders = folders,
+            isJunk = isJunkFolder(folder, folders),
             back = { selected = null },
             compose = { draft ->
                 selected = null
@@ -833,6 +959,12 @@ private fun AccountScreen(api: JmailApi, compose: (ComposeDraft) -> Unit) {
                             }
                             BulkAction(Icons.AutoMirrored.Filled.DriveFileMove, "Move", !bulkActionInFlight) {
                                 movingSelected = !movingSelected
+                            }
+                            val inJunk = isJunkFolder(folder, folders)
+                            BulkAction(Icons.Default.Report, if (inJunk) "Not spam" else "Spam", !bulkActionInFlight) {
+                                runBulkMessageAction(if (inJunk) "notSpam" else "markSpam", removeFromList = true) { result ->
+                                    showSpamReport(context, !inJunk, result)
+                                }
                             }
                             BulkAction(Icons.Default.Delete, "Delete", !bulkActionInFlight) {
                                 confirmingBulkDelete = true
@@ -1593,29 +1725,56 @@ private fun MessageDetailScreen(
     summary: JSONObject,
     folder: String,
     folders: List<JSONObject>,
+    isJunk: Boolean,
     back: () -> Unit,
     compose: (ComposeDraft) -> Unit,
     afterAction: () -> Unit,
     afterPatch: (JSONObject.() -> Unit) -> Unit,
 ) {
     var detail by remember { mutableStateOf<JSONObject?>(null) }
+    var bodyHtml by remember { mutableStateOf<String?>(null) }
     var moving by remember { mutableStateOf(false) }
-    var confirmingAction by remember { mutableStateOf<String?>(null) }
+    var confirmingDelete by remember { mutableStateOf(false) }
     var acting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var attachmentStatus by remember { mutableStateOf<String?>(null) }
     var downloadingPartId by remember { mutableStateOf<String?>(null) }
     var showRemoteImages by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
+    var showingHeaders by remember { mutableStateOf(false) }
+    var showingAuth by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val uid = summary.optInt("uid")
 
-    fun runDestructiveMessageAction(action: String) {
+    fun runDeleteAction() {
         acting = true
         error = null
         Thread {
-            runCatching { api.action(folder, uid, action) }
+            runCatching { api.action(folder, uid, "delete") }
                 .onSuccess { runOnMain(afterAction) }
+                .onFailure {
+                    runOnMain {
+                        acting = false
+                        error = it.message
+                    }
+                }
+        }.start()
+    }
+
+    // Same as the web app: no confirmation, the message moves at once and the
+    // result of training Rspamd is reported afterwards.
+    fun runSpamAction(asSpam: Boolean) {
+        acting = true
+        error = null
+        val action = if (asSpam) "markSpam" else "notSpam"
+        Thread {
+            runCatching { api.action(folder, uid, action) }
+                .onSuccess { result ->
+                    runOnMain {
+                        showSpamReport(context, asSpam, result)
+                        afterAction()
+                    }
+                }
                 .onFailure {
                     runOnMain {
                         acting = false
@@ -1663,16 +1822,33 @@ private fun MessageDetailScreen(
 
     LaunchedEffect(uid, folder) {
         detail = null
+        bodyHtml = null
         error = null
         attachmentStatus = null
         downloadingPartId = null
         showRemoteImages = false
         moving = false
-        confirmingAction = null
+        confirmingDelete = false
         runCatching { withContext(Dispatchers.IO) { api.message(folder, uid) } }
-            .onSuccess { detail = it }
+            .onSuccess { message ->
+                detail = message
+                val html = message.cleanString("html")
+                if (html != null) {
+                    // Inline (cid:) images are message parts; embed them before rendering.
+                    bodyHtml = withContext(Dispatchers.IO) {
+                        runCatching {
+                            embedInlineImages(html, inlineParts(message.optJSONArray("attachments"))) { partId ->
+                                api.downloadAttachment(folder, uid, partId)
+                            }
+                        }.getOrDefault(html)
+                    }
+                }
+            }
             .onFailure { error = it.message }
     }
+
+    val message = detail
+    val auth = remember(message) { message?.let { authSummary(it.optString("rawHeaders")) } }
 
     Scaffold(
         topBar = {
@@ -1682,7 +1858,7 @@ private fun MessageDetailScreen(
                     IconButton(back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                 },
                 actions = {
-                    detail?.let { message ->
+                    message?.let { message ->
                         val seen = message.optBoolean("seen")
                         val flagged = message.optBoolean("flagged")
                         IconButton(
@@ -1705,7 +1881,7 @@ private fun MessageDetailScreen(
                                 },
                             )
                         }
-                        IconButton(onClick = { confirmingAction = "delete" }, enabled = !acting) {
+                        IconButton(onClick = { confirmingDelete = true }, enabled = !acting) {
                             Icon(Icons.Default.Delete, "Delete")
                         }
                         Box {
@@ -1732,10 +1908,17 @@ private fun MessageDetailScreen(
                                     },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Mark as spam") },
+                                    text = { Text(if (isJunk) "Not spam" else "Report spam") },
                                     onClick = {
                                         menuOpen = false
-                                        confirmingAction = "markSpam"
+                                        runSpamAction(asSpam = !isJunk)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Show headers") },
+                                    onClick = {
+                                        menuOpen = false
+                                        showingHeaders = true
                                     },
                                 )
                             }
@@ -1745,7 +1928,7 @@ private fun MessageDetailScreen(
             )
         },
         bottomBar = {
-            detail?.let { message ->
+            message?.let { message ->
                 Surface(tonalElevation = 3.dp) {
                     Row(
                         Modifier
@@ -1775,199 +1958,307 @@ private fun MessageDetailScreen(
             }
         },
     ) { padding ->
-        LazyColumn(Modifier.fillMaxSize().padding(padding).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
-            val message = detail
+        // A plain scrolling Column, not a LazyColumn: the HTML body's WebView is
+        // sized to its full content height, which a lazy list can't measure.
+        Column(
+            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             if (message == null) {
-                item { Text("Loading message...") }
-            } else {
-                item {
-                    Text(
-                        message.optString("subject").ifBlank { "(No subject)" },
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-                item {
-                    val sender = message.senderDisplay()
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        SenderAvatar(label = sender, selected = false, enabled = false, onClick = {})
-                        Column(Modifier.weight(1f)) {
+                Text("Loading message...")
+                return@Column
+            }
+            Text(
+                message.optString("subject").ifBlank { "(No subject)" },
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            val sender = message.senderDisplay()
+            val senderAddress = message.optJSONArray("from")?.optJSONObject(0)?.cleanString("address")
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SenderAvatar(label = sender, selected = false, enabled = false, onClick = {})
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            sender,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (auth?.hasFailure == true) {
+                            IconButton(onClick = { showingAuth = true }, modifier = Modifier.size(28.dp)) {
+                                Icon(
+                                    Icons.Default.Error,
+                                    "Sender authentication failed",
+                                    tint = Color(0xFFD32F2F),
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                    if (senderAddress != null && !senderAddress.equals(sender, ignoreCase = true)) {
+                        SelectionContainer {
                             Text(
-                                sender,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                addressLine("To", message.optJSONArray("to")),
+                                senderAddress,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Text(
-                            formatMessageDate(message.optString("date")),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    }
+                    Text(
+                        addressLine("To", message.optJSONArray("to")),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    formatMessageDate(message.optString("date")),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            HorizontalDivider()
+            attachmentStatus?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+            if (moving) {
+                Text("Move to", style = MaterialTheme.typography.titleMedium)
+                folders.filter { it.optBoolean("selectable", true) && it.optString("path") != folder }.forEach { target ->
+                    val targetPath = target.optString("path")
+                    Button(
+                        onClick = { runDetailMoveAction(targetPath) },
+                        enabled = !acting,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(target.optString("name").ifBlank { targetPath })
                     }
                 }
-                item { HorizontalDivider() }
-                attachmentStatus?.let { item { Text(it, color = MaterialTheme.colorScheme.primary) } }
-                confirmingAction?.let { action ->
-                    item {
-                        Card(Modifier.fillMaxWidth()) {
-                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    if (action == "delete") "Delete this message?" else "Mark this message as spam?",
-                                    style = MaterialTheme.typography.titleMedium,
-                                )
-                                Text(
-                                    if (action == "delete") {
-                                        "This moves the message out of the current folder."
-                                    } else {
-                                        "This moves the message to spam and removes it from this list."
-                                    },
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(onClick = { confirmingAction = null }, enabled = !acting) { Text("Cancel") }
-                                    Button(
-                                        enabled = !acting,
-                                        onClick = { runDestructiveMessageAction(if (action == "delete") "delete" else "markSpam") },
-                                    ) {
-                                        Text(if (acting) "Working..." else if (action == "delete") "Delete" else "Mark spam")
-                                    }
-                                }
-                            }
-                        }
-                    }
+            }
+            val html = message.cleanString("html")
+            val embeddedCids = remember(html) { html?.let { referencedCids(it) } ?: emptySet() }
+            // Inline images shown in the body aren't listed again as attachments.
+            val attachments = message.optJSONArray("attachments").let { array ->
+                array?.objects().orEmpty().filterNot { part ->
+                    val cid = part.cleanString("contentId")?.trim('<', '>')?.lowercase()
+                    part.optBoolean("inline") && cid != null && cid in embeddedCids
                 }
-                if (moving) {
-                    item { Text("Move to", style = MaterialTheme.typography.titleMedium) }
-                    items(folders.filter { it.optBoolean("selectable", true) && it.optString("path") != folder }) { target ->
-                        val targetPath = target.optString("path")
-                        Button(
-                            onClick = {
-                                runDetailMoveAction(targetPath)
-                            },
-                            enabled = !acting,
-                            modifier = Modifier.fillMaxWidth(),
+            }
+            if (attachments.isNotEmpty()) {
+                Text("Attachments", style = MaterialTheme.typography.titleMedium)
+                attachments.forEach { attachment ->
+                    val partId = attachment.cleanString("partId")
+                    val filename = attachment.cleanString("filename") ?: "Attachment"
+                    val contentType = attachment.optString("contentType").ifBlank { "application/octet-stream" }
+                    val downloading = downloadingPartId == partId
+                    val attachmentDownloadInFlight = downloadingPartId != null
+                    Card(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(target.optString("name").ifBlank { targetPath })
-                        }
-                    }
-                }
-                val attachments = message.optJSONArray("attachments")
-                if (attachments != null && attachments.length() > 0) {
-                    item { Text("Attachments", style = MaterialTheme.typography.titleMedium) }
-                    items(attachments.objects()) { attachment ->
-                        val partId = attachment.cleanString("partId")
-                        val filename = attachment.cleanString("filename") ?: "Attachment"
-                        val contentType = attachment.optString("contentType").ifBlank { "application/octet-stream" }
-                        val downloading = downloadingPartId == partId
-                        val attachmentDownloadInFlight = downloadingPartId != null
-                        Card(Modifier.fillMaxWidth()) {
-                            Row(
-                                Modifier.padding(12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    Icons.Default.AttachFile,
-                                    null,
-                                    tint = MaterialTheme.colorScheme.primary,
+                            Icon(Icons.Default.AttachFile, null, tint = MaterialTheme.colorScheme.primary)
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    filename,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        filename,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        "$contentType · ${formatBytes(attachment.optLong("size"))}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                TextButton(enabled = partId != null && !attachmentDownloadInFlight, onClick = {
-                                    val attachmentPartId = partId ?: return@TextButton
-                                    downloadingPartId = attachmentPartId
-                                    error = null
-                                    attachmentStatus = "Downloading $filename..."
-                                    Thread {
-                                        runCatching { api.downloadAttachment(folder, uid, attachmentPartId) }
-                                            .onSuccess { bytes ->
-                                                runOnMain {
-                                                    runCatching {
-                                                        shareAttachment(context, filename, contentType, bytes)
-                                                    }.onSuccess {
-                                                        downloadingPartId = null
-                                                        attachmentStatus = "Downloaded $filename (${formatBytes(bytes.size.toLong())})"
-                                                    }.onFailure {
-                                                        downloadingPartId = null
-                                                        error = it.message
-                                                    }
-                                                }
-                                            }
-                                            .onFailure {
-                                                runOnMain {
+                                Text(
+                                    "$contentType · ${formatBytes(attachment.optLong("size"))}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            TextButton(enabled = partId != null && !attachmentDownloadInFlight, onClick = {
+                                val attachmentPartId = partId ?: return@TextButton
+                                downloadingPartId = attachmentPartId
+                                error = null
+                                attachmentStatus = "Downloading $filename..."
+                                Thread {
+                                    runCatching { api.downloadAttachment(folder, uid, attachmentPartId) }
+                                        .onSuccess { bytes ->
+                                            runOnMain {
+                                                runCatching {
+                                                    shareAttachment(context, filename, contentType, bytes)
+                                                }.onSuccess {
+                                                    downloadingPartId = null
+                                                    attachmentStatus = "Downloaded $filename (${formatBytes(bytes.size.toLong())})"
+                                                }.onFailure {
                                                     downloadingPartId = null
                                                     error = it.message
                                                 }
                                             }
-                                    }.start()
-                                }) { Text(if (downloading) "Downloading..." else "Download") }
-                            }
-                        }
-                    }
-                }
-                val html = message.optString("html")
-                val text = message.optString("text")
-                if (html.isNotBlank()) {
-                    if (!showRemoteImages) {
-                        item {
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    "Remote images are blocked.",
-                                    modifier = Modifier.weight(1f),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                TextButton(onClick = { showRemoteImages = true }) { Text("Show images") }
-                            }
-                        }
-                    }
-                    item {
-                        MessageHtmlBody(html = html, showRemoteImages = showRemoteImages) { url ->
-                            runCatching {
-                                CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url))
-                            }
-                        }
-                    }
-                } else {
-                    item {
-                        SelectionContainer {
-                            Text(text.ifBlank { stripHtml(html) })
+                                        }
+                                        .onFailure {
+                                            runOnMain {
+                                                downloadingPartId = null
+                                                error = it.message
+                                            }
+                                        }
+                                }.start()
+                            }) { Text(if (downloading) "Downloading..." else "Download") }
                         }
                     }
                 }
             }
+            val text = message.optString("text")
+            if (html != null) {
+                if (!showRemoteImages) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Remote images are blocked.",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(onClick = { showRemoteImages = true }) { Text("Show images") }
+                    }
+                }
+                val rendered = bodyHtml
+                if (rendered == null) {
+                    Text("Loading message body...", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    MessageHtmlBody(html = rendered, showRemoteImages = showRemoteImages) { url ->
+                        runCatching {
+                            CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url))
+                        }
+                    }
+                }
+            } else {
+                SelectionContainer { Text(text) }
+            }
         }
     }
+
+    if (confirmingDelete) {
+        AlertDialog(
+            onDismissRequest = { if (!acting) confirmingDelete = false },
+            icon = { Icon(Icons.Default.Delete, null) },
+            title = { Text("Delete this message?") },
+            text = { Text("This moves the message out of the current folder.") },
+            confirmButton = {
+                TextButton(onClick = { runDeleteAction() }, enabled = !acting) {
+                    Text(if (acting) "Deleting..." else "Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmingDelete = false }, enabled = !acting) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showingHeaders && message != null) {
+        MessageHeadersDialog(message.optString("rawHeaders")) { showingHeaders = false }
+    }
+
+    if (showingAuth && auth != null) {
+        AlertDialog(
+            onDismissRequest = { showingAuth = false },
+            icon = { Icon(Icons.Default.Error, null, tint = Color(0xFFD32F2F)) },
+            title = { Text("Sender could not be verified") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "This message failed sender authentication, so it may not really be from " +
+                            (message?.optJSONArray("from")?.optJSONObject(0)?.cleanString("address") ?: "this sender") +
+                            ". Be careful with links and attachments.",
+                    )
+                    auth.checks.forEach { check ->
+                        Text(
+                            "${authMethodLabel(check.method)}: ${check.result}",
+                            fontWeight = if (check.failed) FontWeight.Bold else FontWeight.Normal,
+                            color = if (check.failed) Color(0xFFD32F2F) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    auth.source?.let {
+                        Text(
+                            "Source: $it header",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showingAuth = false }) { Text("OK") } },
+        )
+    }
+}
+
+@Composable
+private fun MessageHeadersDialog(rawHeaders: String, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "Close") }
+                    Text(
+                        "Message headers",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = {
+                        val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                        clipboard.setPrimaryClip(ClipData.newPlainText("Message headers", rawHeaders))
+                        Toast.makeText(context, "Headers copied", Toast.LENGTH_SHORT).show()
+                    }) {
+                        Icon(Icons.Default.ContentCopy, null, modifier = Modifier.size(18.dp))
+                        Text("Copy", modifier = Modifier.padding(start = 6.dp))
+                    }
+                }
+                HorizontalDivider()
+                SelectionContainer(
+                    Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .horizontalScroll(rememberScrollState())
+                        .padding(12.dp),
+                ) {
+                    Text(
+                        rawHeaders.ifBlank { "No headers available." },
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** The web app's spam-report notice (useMail.ts notifySpamReport), as a toast. */
+private fun showSpamReport(context: Context, asSpam: Boolean, result: JSONObject) {
+    val count = result.optInt("learned") + result.optInt("failed")
+    val moved = if (asSpam) "Moved to Junk" else "Moved to Inbox"
+    val text = when {
+        !result.has("rspamdConfigured") -> "$moved."
+        !result.optBoolean("rspamdConfigured") -> "$moved. Rspamd is not configured, so the filter was not trained."
+        result.optInt("failed") > 0 ->
+            "$moved, but Rspamd learning failed: ${result.optInt("failed")} of $count message(s) could not be learned as ${if (asSpam) "spam" else "ham"}."
+        else -> "$moved and reported to Rspamd as ${if (asSpam) "spam" else "not spam"}."
+    }
+    Toast.makeText(context, text, Toast.LENGTH_LONG).show()
 }
 
 private data class ComposeDraft(
@@ -2525,14 +2816,44 @@ private fun ContactEditor(api: JmailApi, contact: JSONObject? = null, close: () 
 
 @Composable
 private fun CalendarScreen(api: JmailApi) {
+    val context = LocalContext.current
     val rows = remember { mutableStateListOf<JSONObject>() }
+    var reloadNonce by remember { mutableStateOf(0) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        notice = "Importing..."
+        Thread {
+            runCatching {
+                val content = context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+                    ?: error("Could not read this file.")
+                api.importCalendar(content)
+            }
+                .onSuccess { result ->
+                    val imported = result.optInt("imported")
+                    ReminderScheduler.syncAsync(context)
+                    runOnMain {
+                        notice = "Imported $imported event${if (imported == 1) "" else "s"}."
+                        reloadNonce++
+                    }
+                }
+                .onFailure { runOnMain { notice = "Could not import this calendar file. ${it.message.orEmpty()}" } }
+        }.start()
+    }
+    fun exportAll() {
+        Thread {
+            runCatching { api.exportCalendar() }
+                .onSuccess { bytes -> runOnMain { shareAttachment(context, "jmail-calendar.ics", "text/calendar", bytes) } }
+                .onFailure { runOnMain { notice = it.message } }
+        }.start()
+    }
     var adding by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<JSONObject?>(null) }
     var mode by remember { mutableStateOf(CalendarMode.Month) }
     var anchor by remember { mutableStateOf(LocalDate.now()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(reloadNonce) {
         loading = true
         error = null
         runCatching {
@@ -2549,6 +2870,8 @@ private fun CalendarScreen(api: JmailApi) {
         EventEditor(api, initialDay = anchor, close = { adding = false }) {
             adding = false
             rows.add(it)
+            // A repeating event creates many occurrences; fetch them all.
+            if (it.cleanString("recurrence") != null) reloadNonce++
         }
         return
     }
@@ -2557,6 +2880,7 @@ private fun CalendarScreen(api: JmailApi) {
             editing = null
             val index = rows.indexOfFirst { it.optString("id") == updated.optString("id") }
             if (index >= 0) rows[index] = updated else rows.add(updated)
+            if (event.cleanString("recurrence") != null || updated.cleanString("recurrence") != null) reloadNonce++
         }
         return
     }
@@ -2575,8 +2899,11 @@ private fun CalendarScreen(api: JmailApi) {
                     onPrevious = { anchor = calendarShift(anchor, mode, -1) },
                     onToday = { anchor = LocalDate.now() },
                     onNext = { anchor = calendarShift(anchor, mode, 1) },
+                    onImport = { importLauncher.launch(arrayOf("text/calendar", "text/x-vcalendar", "application/octet-stream", "*/*")) },
+                    onExport = { exportAll() },
                 )
             }
+            notice?.let { item { Text(it, color = MaterialTheme.colorScheme.primary) } }
             error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
             if (loading) {
                 item { Text("Loading calendar...") }
@@ -2633,7 +2960,10 @@ private fun CalendarHeader(
     onPrevious: () -> Unit,
     onToday: () -> Unit,
     onNext: () -> Unit,
+    onImport: () -> Unit,
+    onExport: () -> Unit,
 ) {
+    var menuOpen by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(
             Modifier.fillMaxWidth(),
@@ -2656,6 +2986,29 @@ private fun CalendarHeader(
             }
             IconButton(onClick = onToday, enabled = enabled) {
                 Icon(Icons.Default.Today, "Jump to today")
+            }
+            Box {
+                IconButton(onClick = { menuOpen = true }, enabled = enabled) {
+                    Icon(Icons.Default.MoreVert, "Calendar options")
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Import .ics") },
+                        leadingIcon = { Icon(Icons.Default.FileUpload, null) },
+                        onClick = {
+                            menuOpen = false
+                            onImport()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Export calendar") },
+                        leadingIcon = { Icon(Icons.Default.FileDownload, null) },
+                        onClick = {
+                            menuOpen = false
+                            onExport()
+                        },
+                    )
+                }
             }
         }
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -2869,7 +3222,24 @@ private fun CalendarEventCard(
                             formatEventTime(event),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
+                        if (event.cleanString("recurrence") != null) {
+                            Icon(
+                                Icons.Default.Repeat,
+                                recurrenceLabel(event.optString("recurrence")),
+                                modifier = Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (!event.isNull("reminderMinutes") && event.has("reminderMinutes")) {
+                            Icon(
+                                Icons.Default.Notifications,
+                                reminderLabel(event.optInt("reminderMinutes")),
+                                modifier = Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                     location?.let {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2935,32 +3305,89 @@ private fun CalendarEventCard(
     }
 }
 
+private val RECURRENCE_OPTIONS = listOf(
+    null to "Does not repeat",
+    "daily" to "Daily",
+    "weekly" to "Weekly",
+    "monthly" to "Monthly",
+    "yearly" to "Yearly",
+)
+
+private fun recurrenceLabel(value: String): String =
+    when (value) {
+        "daily" -> "Repeats daily"
+        "weekly" -> "Repeats weekly"
+        "monthly" -> "Repeats monthly"
+        "yearly" -> "Repeats yearly"
+        else -> "Repeats"
+    }
+
+/** All-day events are stored at UTC midnight of their date, as the web app does. */
+private fun allDayIso(date: LocalDate): String = "${date}T00:00:00.000Z"
+
+/** The calendar date of an all-day timestamp (its UTC date), independent of the phone's timezone. */
+private fun allDayDate(iso: String): LocalDate? = runCatching { LocalDate.parse(iso.take(10)) }.getOrNull()
+
 @Composable
 private fun EventEditor(api: JmailApi, event: JSONObject? = null, initialDay: LocalDate? = null, close: () -> Unit, done: (JSONObject) -> Unit) {
+    val context = LocalContext.current
     val defaultStart = remember(initialDay) {
         if (initialDay == null) {
-            Instant.now().plus(1, ChronoUnit.HOURS).truncatedTo(ChronoUnit.MINUTES)
+            Instant.now().plus(1, ChronoUnit.HOURS).truncatedTo(ChronoUnit.HOURS)
         } else {
             initialDay.atTime(9, 0).atZone(ZoneId.systemDefault()).toInstant()
         }
     }
     val eventId = event?.cleanString("id")
+    val initialAllDay = event?.optBoolean("allDay") ?: false
     val initialStartsAt = event?.cleanString("startsAt") ?: defaultStart.toString()
     val initialEndsAt = event?.cleanString("endsAt") ?: defaultStart.plus(1, ChronoUnit.HOURS).toString()
     val initialStartLocal = remember(eventId) { eventLocalDateTime(initialStartsAt, defaultStart) }
     val initialEndLocal = remember(eventId) { eventLocalDateTime(initialEndsAt, defaultStart.plus(1, ChronoUnit.HOURS)) }
     var title by remember(eventId) { mutableStateOf(event?.cleanString("title").orEmpty()) }
-    var startDate by remember(eventId) { mutableStateOf(initialStartLocal.toLocalDate()) }
+    var startDate by remember(eventId) {
+        mutableStateOf(if (initialAllDay) allDayDate(initialStartsAt) ?: initialStartLocal.toLocalDate() else initialStartLocal.toLocalDate())
+    }
     var startTime by remember(eventId) { mutableStateOf(initialStartLocal.toLocalTime().truncatedTo(ChronoUnit.MINUTES)) }
-    var endDate by remember(eventId) { mutableStateOf(initialEndLocal.toLocalDate()) }
+    var endDate by remember(eventId) {
+        mutableStateOf(
+            if (initialAllDay) {
+                // Stored end is exclusive (the day after the last day).
+                allDayDate(initialEndsAt)?.minusDays(1)?.let { if (it.isBefore(startDate)) startDate else it } ?: startDate
+            } else {
+                initialEndLocal.toLocalDate()
+            },
+        )
+    }
     var endTime by remember(eventId) { mutableStateOf(initialEndLocal.toLocalTime().truncatedTo(ChronoUnit.MINUTES)) }
     var location by remember(eventId) { mutableStateOf(event?.cleanString("location").orEmpty()) }
+    var description by remember(eventId) { mutableStateOf(event?.cleanString("description").orEmpty()) }
+    val seriesRecurrence = event?.cleanString("recurrence")
+    var recurrence by remember(eventId) { mutableStateOf(seriesRecurrence) }
+    var reminderMinutes by remember(eventId) {
+        mutableStateOf(if (event == null || event.isNull("reminderMinutes")) null else event.optInt("reminderMinutes"))
+    }
     var status by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
-    var allDay by remember(eventId) { mutableStateOf(event?.optBoolean("allDay") ?: false) }
+    var allDay by remember(eventId) { mutableStateOf(initialAllDay) }
     var picker by remember { mutableStateOf<EventPickerTarget?>(null) }
+    var repeatMenuOpen by remember { mutableStateOf(false) }
+    var reminderMenuOpen by remember { mutableStateOf(false) }
     val dateFmt = remember { DateTimeFormatter.ofPattern("EEE, MMM d, yyyy") }
     val timeFmt = remember { DateTimeFormatter.ofPattern("h:mm a") }
+
+    // New events start with the user's preferred reminder (Settings in the web app).
+    LaunchedEffect(eventId) {
+        if (event != null) return@LaunchedEffect
+        reminderMinutes = 15
+        runCatching { withContext(Dispatchers.IO) { api.prefs() } }.onSuccess { prefs ->
+            val notifications = prefs.optJSONObject("notifications") ?: return@onSuccess
+            if (notifications.has("defaultReminderMinutes")) {
+                reminderMinutes =
+                    if (notifications.isNull("defaultReminderMinutes")) null else notifications.optInt("defaultReminderMinutes")
+            }
+        }
+    }
 
     fun save() {
         val titleText = title.trim()
@@ -2969,41 +3396,87 @@ private fun EventEditor(api: JmailApi, event: JSONObject? = null, initialDay: Lo
             return
         }
         val zone = ZoneId.systemDefault()
-        val startsAt: Instant
-        val endsAt: Instant
+        val startsAt: String
+        val endsAt: String
         if (allDay) {
             if (endDate.isBefore(startDate)) {
                 status = "End date must not be before the start date."
                 return
             }
-            startsAt = startDate.atStartOfDay(zone).toInstant()
-            endsAt = endDate.plusDays(1).atStartOfDay(zone).toInstant()
+            startsAt = allDayIso(startDate)
+            endsAt = allDayIso(endDate.plusDays(1))
         } else {
-            startsAt = LocalDateTime.of(startDate, startTime).atZone(zone).toInstant()
-            endsAt = LocalDateTime.of(endDate, endTime).atZone(zone).toInstant()
-            if (!endsAt.isAfter(startsAt)) {
+            val start = LocalDateTime.of(startDate, startTime).atZone(zone).toInstant()
+            val end = LocalDateTime.of(endDate, endTime).atZone(zone).toInstant()
+            if (!end.isAfter(start)) {
                 status = "End time must be after the start time."
                 return
             }
+            startsAt = start.toString()
+            endsAt = end.toString()
         }
         if (event != null && eventId == null) {
             status = "Event is missing its ID."
             return
         }
+        val input = EventInput(
+            title = titleText,
+            description = description.trim(),
+            location = location.trim(),
+            startsAt = startsAt,
+            endsAt = endsAt,
+            allDay = allDay,
+            recurrence = recurrence,
+            reminderMinutes = reminderMinutes,
+            keepRecurrence = seriesRecurrence != null,
+        )
         saving = true
         status = "Saving..."
         Thread {
             runCatching {
-                if (eventId == null) api.createEvent(titleText, startsAt.toString(), endsAt.toString(), location.trim(), allDay)
-                else api.updateEvent(eventId, titleText, startsAt.toString(), endsAt.toString(), location.trim(), allDay)
+                if (eventId == null) api.createEvent(input) else api.updateEvent(eventId, input)
             }
-                .onSuccess { runOnMain { done(it) } }
+                .onSuccess {
+                    ReminderScheduler.syncAsync(context)
+                    runOnMain { done(it) }
+                }
                 .onFailure {
                     runOnMain {
                         saving = false
                         status = it.message
                     }
                 }
+        }.start()
+    }
+
+    fun stopRepeating() {
+        val id = eventId ?: return
+        saving = true
+        status = "Stopping repetition..."
+        Thread {
+            runCatching { api.stopRecurrence(id) }
+                .onSuccess {
+                    ReminderScheduler.syncAsync(context)
+                    runOnMain {
+                        Toast.makeText(context, "Repetition stopped from this event onward.", Toast.LENGTH_SHORT).show()
+                        done(it)
+                    }
+                }
+                .onFailure {
+                    runOnMain {
+                        saving = false
+                        status = "Could not update recurrence: ${it.message}"
+                    }
+                }
+        }.start()
+    }
+
+    fun exportIcs() {
+        val id = eventId ?: return
+        Thread {
+            runCatching { api.exportEvent(id) }
+                .onSuccess { bytes -> runOnMain { shareAttachment(context, "event.ics", "text/calendar", bytes) } }
+                .onFailure { runOnMain { status = it.message } }
         }.start()
     }
 
@@ -3020,6 +3493,9 @@ private fun EventEditor(api: JmailApi, event: JSONObject? = null, initialDay: Lo
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f),
             )
+            if (eventId != null) {
+                IconButton(onClick = { exportIcs() }, enabled = !saving) { Icon(Icons.Default.Share, "Export .ics") }
+            }
             TextButton(onClick = { save() }, enabled = !saving) {
                 Text(if (saving) "Saving..." else "Save")
             }
@@ -3067,6 +3543,61 @@ private fun EventEditor(api: JmailApi, event: JSONObject? = null, initialDay: Lo
                 onDate = { picker = EventPickerTarget.EndDate },
                 onTime = { picker = EventPickerTarget.EndTime },
             )
+            if (seriesRecurrence != null) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Default.Repeat, null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(recurrenceLabel(seriesRecurrence), modifier = Modifier.weight(1f))
+                    OutlinedButton(onClick = { stopRepeating() }, enabled = !saving) {
+                        Icon(Icons.Default.RepeatOn, null, modifier = Modifier.size(16.dp))
+                        Text("Stop repeating from here", modifier = Modifier.padding(start = 6.dp))
+                    }
+                }
+            } else {
+                Box {
+                    EventChoiceField(
+                        label = "Repeat",
+                        value = RECURRENCE_OPTIONS.firstOrNull { it.first == recurrence }?.second ?: "Does not repeat",
+                        icon = Icons.Default.Repeat,
+                        enabled = !saving,
+                        onClick = { repeatMenuOpen = true },
+                    )
+                    DropdownMenu(expanded = repeatMenuOpen, onDismissRequest = { repeatMenuOpen = false }) {
+                        RECURRENCE_OPTIONS.forEach { (value, label) ->
+                            DropdownMenuItem(text = { Text(label) }, onClick = {
+                                recurrence = value
+                                repeatMenuOpen = false
+                            })
+                        }
+                    }
+                }
+            }
+            Box {
+                EventChoiceField(
+                    label = "Reminder",
+                    value = reminderMinutes?.let { reminderLabel(it) } ?: "No reminder",
+                    icon = Icons.Default.Notifications,
+                    enabled = !saving,
+                    onClick = { reminderMenuOpen = true },
+                )
+                DropdownMenu(expanded = reminderMenuOpen, onDismissRequest = { reminderMenuOpen = false }) {
+                    DropdownMenuItem(text = { Text("No reminder") }, onClick = {
+                        reminderMinutes = null
+                        reminderMenuOpen = false
+                    })
+                    // Keep an imported, non-standard offset selectable.
+                    val options = (REMINDER_MINUTES_OPTIONS + listOfNotNull(reminderMinutes)).distinct().sorted()
+                    options.forEach { minutes ->
+                        DropdownMenuItem(text = { Text(reminderLabel(minutes)) }, onClick = {
+                            reminderMinutes = minutes
+                            reminderMenuOpen = false
+                        })
+                    }
+                }
+            }
             OutlinedTextField(
                 location, { location = it },
                 Modifier.fillMaxWidth(),
@@ -3075,8 +3606,16 @@ private fun EventEditor(api: JmailApi, event: JSONObject? = null, initialDay: Lo
                 label = { Text("Location") },
                 leadingIcon = { Icon(Icons.Default.Place, null) },
             )
+            OutlinedTextField(
+                description, { description = it },
+                Modifier.fillMaxWidth().heightIn(min = 120.dp),
+                enabled = !saving,
+                minLines = 4,
+                label = { Text("Description") },
+                leadingIcon = { Icon(Icons.AutoMirrored.Filled.Notes, null) },
+            )
             status?.let {
-                Text(it, color = if (it == "Saving...") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+                Text(it, color = if (saving) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
             }
         }
     }
@@ -3091,6 +3630,30 @@ private fun EventEditor(api: JmailApi, event: JSONObject? = null, initialDay: Lo
         EventPickerTarget.EndDate -> DatePickerModal(endDate, { picker = null }) { endDate = it; picker = null }
         EventPickerTarget.EndTime -> TimePickerModal(endTime, { picker = null }) { endTime = it; picker = null }
         null -> {}
+    }
+}
+
+@Composable
+private fun EventChoiceField(label: String, value: String, icon: ImageVector, enabled: Boolean, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(4.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Column(Modifier.weight(1f)) {
+                Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(value, style = MaterialTheme.typography.bodyLarge)
+            }
+            Icon(Icons.Default.ArrowDropDown, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 
@@ -3186,10 +3749,30 @@ private fun SettingsScreen(api: JmailApi, registerPush: () -> Unit, onThemeChang
     var profile by remember { mutableStateOf<JSONObject?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
     var notificationBusy by remember { mutableStateOf(false) }
+    var pushStatus by remember { mutableStateOf<JSONObject?>(null) }
+    var pushStatusError by remember { mutableStateOf<String?>(null) }
+    var statusNonce by remember { mutableStateOf(0) }
+    val context = LocalContext.current
+    val osNotificationsEnabled = remember(statusNonce) {
+        androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
+    }
     LaunchedEffect(Unit) {
         runCatching { withContext(Dispatchers.IO) { api.me().optJSONObject("user") } }
             .onSuccess { profile = it }
             .onFailure { status = it.message }
+    }
+    LaunchedEffect(statusNonce) {
+        pushStatusError = null
+        runCatching { withContext(Dispatchers.IO) { api.pushStatus() } }
+            .onSuccess { pushStatus = it }
+            .onFailure {
+                pushStatus = null
+                pushStatusError = if (it.message?.startsWith("HTTP 404") == true) {
+                    "This server is too old to report push status. Update jmail-api."
+                } else {
+                    it.message
+                }
+            }
     }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
@@ -3280,9 +3863,70 @@ private fun SettingsScreen(api: JmailApi, registerPush: () -> Unit, onThemeChang
                 notificationsEnabled = true
                 registerPush()
                 status = "Notification registration requested."
+                // Give the registration a moment to reach the server before re-checking.
+                runOnMainDelayed(1500) { statusNonce++ }
             }) {
                 Icon(Icons.Default.Refresh, null, modifier = Modifier.size(18.dp))
                 Text("Re-register device", modifier = Modifier.padding(start = 8.dp))
+            }
+            HorizontalDivider()
+            Text("Status", style = MaterialTheme.typography.titleSmall)
+            PushStatusLine(osNotificationsEnabled, "Notifications allowed on this phone", "Notifications are blocked for jmail in Android settings")
+            val push = pushStatus
+            if (push != null) {
+                PushStatusLine(
+                    push.optBoolean("pushConfigured"),
+                    "Server push is configured",
+                    "Server push is not configured: the FCM service-account key is missing on the server",
+                )
+                PushStatusLine(
+                    push.optBoolean("imapConfigured"),
+                    "Server can watch your inbox",
+                    "Server has no IMAP_HOST, so it can't watch for new mail",
+                )
+                PushStatusLine(
+                    push.optBoolean("deviceRegistered") && push.optBoolean("notificationsEnabled"),
+                    "This device is registered for push",
+                    "This device is not registered. Tap Re-register device.",
+                )
+                PushStatusLine(
+                    push.optBoolean("watcherActive"),
+                    "New-mail watcher is running",
+                    "New-mail watcher is not running" +
+                        (push.cleanString("lastError")?.let { ": $it" } ?: " yet (it retries every 5 minutes)"),
+                )
+            } else {
+                Text(
+                    pushStatusError ?: "Checking server status...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (pushStatusError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { statusNonce++ }) { Text("Check again") }
+                OutlinedButton(enabled = !notificationBusy, onClick = {
+                    notificationBusy = true
+                    status = "Sending a test notification..."
+                    Thread {
+                        runCatching { api.testNotification() }
+                            .onSuccess {
+                                runOnMain {
+                                    notificationBusy = false
+                                    status = "Test notification sent. It should arrive within a few seconds."
+                                }
+                            }
+                            .onFailure {
+                                runOnMain {
+                                    notificationBusy = false
+                                    status = if (it.message?.contains("push_not_configured") == true) {
+                                        "The server has no FCM key configured, so it can't send push notifications."
+                                    } else {
+                                        "Test notification failed: ${it.message}"
+                                    }
+                                }
+                            }
+                    }.start()
+                }) { Text("Send test notification") }
             }
         }
         SettingsCard(Icons.Default.DarkMode, "Appearance") {
@@ -3310,6 +3954,19 @@ private fun SettingsScreen(api: JmailApi, registerPush: () -> Unit, onThemeChang
             Icon(Icons.AutoMirrored.Filled.Logout, null, modifier = Modifier.size(18.dp))
             Text("Sign out", modifier = Modifier.padding(start = 8.dp))
         }
+    }
+}
+
+@Composable
+private fun PushStatusLine(ok: Boolean, okText: String, problemText: String) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+        Icon(
+            if (ok) Icons.Default.Check else Icons.Default.Error,
+            null,
+            modifier = Modifier.size(18.dp),
+            tint = if (ok) Color(0xFF2E7D32) else Color(0xFFD32F2F),
+        )
+        Text(if (ok) okText else problemText, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -3456,73 +4113,6 @@ private fun shareAttachment(context: Context, filename: String, contentType: Str
     context.startActivity(Intent.createChooser(intent, "Open attachment").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
 }
 
-@Composable
-private fun MessageHtmlBody(html: String, showRemoteImages: Boolean, onOpenUrl: (String) -> Unit) {
-    val document = remember(html) { wrapEmailHtml(html) }
-    AndroidView(
-        modifier = Modifier.fillMaxWidth(),
-        factory = { context ->
-            WebView(context).apply {
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                )
-                isVerticalScrollBarEnabled = false
-                isHorizontalScrollBarEnabled = false
-                setBackgroundColor(android.graphics.Color.WHITE)
-                with(settings) {
-                    javaScriptEnabled = false
-                    loadWithOverviewMode = true
-                    useWideViewPort = true
-                    builtInZoomControls = false
-                    setSupportZoom(false)
-                    blockNetworkImage = true
-                    blockNetworkLoads = true
-                }
-                webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                        request.url?.let { onOpenUrl(it.toString()) }
-                        return true
-                    }
-                }
-            }
-        },
-        update = { webView ->
-            val signature = "$showRemoteImages:${html.hashCode()}"
-            if (webView.tag != signature) {
-                webView.tag = signature
-                webView.settings.blockNetworkImage = !showRemoteImages
-                webView.settings.blockNetworkLoads = !showRemoteImages
-                webView.loadDataWithBaseURL(null, document, "text/html", "UTF-8", null)
-            }
-        },
-    )
-}
-
-private fun wrapEmailHtml(html: String): String =
-    """
-    <!DOCTYPE html>
-    <html>
-    <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <style>
-      html, body { margin: 0; padding: 0; background: #ffffff; color: #1a1a1a; }
-      body {
-        font-family: -apple-system, Roboto, "Helvetica Neue", sans-serif;
-        font-size: 15px; line-height: 1.5; padding: 6px 4px;
-        word-wrap: break-word; overflow-wrap: break-word;
-      }
-      img { max-width: 100% !important; height: auto !important; }
-      table { max-width: 100% !important; }
-      a { color: #0b57d0; }
-      pre { white-space: pre-wrap; word-wrap: break-word; }
-    </style>
-    </head>
-    <body>$html</body>
-    </html>
-    """.trimIndent()
-
 private fun stripHtml(value: String): String =
     value
         .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
@@ -3561,15 +4151,34 @@ private fun monthWeeks(anchor: LocalDate): List<List<LocalDate>> {
     return List(6) { week -> List(7) { day -> start.plusDays((week * 7 + day).toLong()) } }
 }
 
+/** Events on a day, including multi-day ones that span it (same rule as the web app's eventOccursOn). */
 private fun eventsForDay(events: List<JSONObject>, day: LocalDate): List<JSONObject> =
-    events.filter { eventDate(it) == day }
+    events.filter { eventOccursOn(it, day) }
 
-private fun eventDate(event: JSONObject): LocalDate? =
-    runCatching {
+private fun eventOccursOn(event: JSONObject, day: LocalDate): Boolean {
+    if (event.optBoolean("allDay")) {
+        val start = allDayDate(event.optString("startsAt")) ?: return false
+        val end = allDayDate(event.optString("endsAt")) ?: start.plusDays(1)
+        return !day.isBefore(start) && day.isBefore(maxOf(end, start.plusDays(1)))
+    }
+    return runCatching {
+        val zone = ZoneId.systemDefault()
+        val dayStart = day.atStartOfDay(zone).toInstant()
+        val dayEnd = day.plusDays(1).atStartOfDay(zone).toInstant()
+        val start = Instant.parse(event.optString("startsAt"))
+        val end = Instant.parse(event.optString("endsAt"))
+        start.isBefore(dayEnd) && (end.isAfter(dayStart) || (start == end && !start.isBefore(dayStart)))
+    }.getOrDefault(false)
+}
+
+private fun eventDate(event: JSONObject): LocalDate? {
+    if (event.optBoolean("allDay")) return allDayDate(event.optString("startsAt"))
+    return runCatching {
         Instant.parse(event.optString("startsAt"))
             .atZone(ZoneId.systemDefault())
             .toLocalDate()
     }.getOrNull()
+}
 
 private fun eventLocalDateTime(value: String, fallback: Instant): LocalDateTime =
     runCatching {
@@ -3581,16 +4190,17 @@ private fun formatEventTime(event: JSONObject): String {
     val end = event.optString("endsAt")
     return runCatching {
         val zone = ZoneId.systemDefault()
-        val startZdt = Instant.parse(start).atZone(zone)
         if (event.optBoolean("allDay")) {
             val dateFmt = DateTimeFormatter.ofPattern("EEE, MMM d")
-            val lastDay = Instant.parse(end).atZone(zone).toLocalDate().minusDays(1)
-            if (lastDay <= startZdt.toLocalDate()) {
-                "All day · ${startZdt.format(dateFmt)}"
+            val first = allDayDate(start)!!
+            val lastDay = (allDayDate(end) ?: first.plusDays(1)).minusDays(1)
+            if (lastDay <= first) {
+                "All day · ${first.format(dateFmt)}"
             } else {
-                "All day · ${startZdt.format(dateFmt)} - ${lastDay.format(dateFmt)}"
+                "All day · ${first.format(dateFmt)} - ${lastDay.format(dateFmt)}"
             }
         } else {
+            val startZdt = Instant.parse(start).atZone(zone)
             val formatter = DateTimeFormatter.ofPattern("EEE, MMM d · h:mm a")
             val startText = startZdt.format(formatter)
             val endText = Instant.parse(end).atZone(zone).format(DateTimeFormatter.ofPattern("h:mm a"))
@@ -3628,4 +4238,14 @@ private fun forwardDraft(message: JSONObject): ComposeDraft {
 private fun prefixedSubject(subject: String, prefix: String): String {
     val value = subject.trim().ifBlank { "(No subject)" }
     return if (value.startsWith(prefix, true)) value else "$prefix $value"
+}
+
+/** A message to open, from a tapped new-mail notification. */
+data class OpenMessageRequest(val folder: String, val uid: Int)
+
+private fun isJunkFolder(path: String, folders: List<JSONObject>): Boolean {
+    val match = folders.firstOrNull { it.optString("path") == path }
+    if (match?.optString("role") == "junk") return true
+    val leaf = path.substringAfterLast('/').substringAfterLast('.').lowercase()
+    return leaf == "junk" || leaf == "spam"
 }

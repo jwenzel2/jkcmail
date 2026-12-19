@@ -13,6 +13,31 @@ data class OutgoingAttachment(
     val contentBase64: String,
 )
 
+/** The fields of a calendar event the app creates or edits, as the server's event input schema. */
+data class EventInput(
+    val title: String,
+    val description: String,
+    val location: String,
+    val startsAt: String,
+    val endsAt: String,
+    val allDay: Boolean,
+    val recurrence: String?,
+    val reminderMinutes: Int?,
+    /** Leave the series' recurrence untouched (editing an occurrence of a repeating event). */
+    val keepRecurrence: Boolean = false,
+) {
+    fun toJson(): JSONObject =
+        JSONObject()
+            .put("title", title)
+            .put("description", description.ifBlank { JSONObject.NULL })
+            .put("location", location.ifBlank { JSONObject.NULL })
+            .put("startsAt", startsAt)
+            .put("endsAt", endsAt)
+            .put("allDay", allDay)
+            .put("recurrence", recurrence ?: JSONObject.NULL)
+            .put("reminderMinutes", reminderMinutes ?: JSONObject.NULL)
+}
+
 class JmailApi(private val session: SessionStore) {
     var onSessionExpired: ((String) -> Unit)? = null
 
@@ -44,7 +69,7 @@ class JmailApi(private val session: SessionStore) {
 
     fun loginUrl(): URI = URI.create(
         "$serverUrl/api/v1/mobile/login?redirect_uri=" +
-            URLEncoder.encode("jmail://auth", Charsets.UTF_8),
+            URLEncoder.encode("jmail://auth", "UTF-8"),
     )
 
     fun compatibility(serverUrl: String): JSONObject =
@@ -169,31 +194,36 @@ class JmailApi(private val session: SessionStore) {
 
     fun events(from: String, to: String): JSONArray =
         arrayField(request("/api/calendar/events?from=${encode(from)}&to=${encode(to)}"), "events")
-    fun createEvent(title: String, startsAt: String, endsAt: String, location: String, allDay: Boolean): JSONObject =
-        request(
-            "/api/calendar/events",
-            "POST",
-            JSONObject()
-                .put("title", title)
-                .put("description", JSONObject.NULL)
-                .put("location", location.ifBlank { JSONObject.NULL })
-                .put("startsAt", startsAt)
-                .put("endsAt", endsAt)
-                .put("allDay", allDay),
-        )
-    fun updateEvent(id: String, title: String, startsAt: String, endsAt: String, location: String, allDay: Boolean): JSONObject {
+    fun createEvent(input: EventInput): JSONObject =
+        request("/api/calendar/events", "POST", input.toJson())
+    fun updateEvent(id: String, input: EventInput): JSONObject {
         val eventId = requireNotBlank(id, "Event is missing its ID.")
-        return request(
-            "/api/calendar/events/${encode(eventId)}",
-            "PATCH",
-            JSONObject()
-                .put("title", title)
-                .put("location", location.ifBlank { JSONObject.NULL })
-                .put("startsAt", startsAt)
-                .put("endsAt", endsAt)
-                .put("allDay", allDay),
-        )
+        // A repeating occurrence keeps its series; recurrence is only set on create.
+        val body = input.toJson().apply { if (input.keepRecurrence) remove("recurrence") }
+        return request("/api/calendar/events/${encode(eventId)}", "PATCH", body)
     }
+    fun stopRecurrence(id: String): JSONObject =
+        request("/api/calendar/events/${encode(requireNotBlank(id, "Event is missing its ID."))}/stop-recurrence", "POST")
+    fun exportEvent(id: String): ByteArray =
+        requestBytes("/api/calendar/events/${encode(requireNotBlank(id, "Event is missing its ID."))}/export.ics")
+    fun exportCalendar(): ByteArray = requestBytes("/api/calendar/export.ics")
+    fun importCalendar(content: String): JSONObject =
+        request("/api/calendar/import", "POST", JSONObject().put("content", content))
+    fun dueReminders(withinSeconds: Int = 86_400): JSONArray =
+        arrayField(request("/api/calendar/reminders/due?within=$withinSeconds"), "reminders")
+    fun dismissReminder(eventId: String): JSONObject =
+        request(
+            "/api/calendar/events/${encode(requireNotBlank(eventId, "Reminder is missing its event."))}/reminder",
+            "POST",
+            JSONObject().put("action", "dismiss"),
+        )
+    fun snoozeReminder(eventId: String, until: java.time.Instant): JSONObject =
+        request(
+            "/api/calendar/events/${encode(requireNotBlank(eventId, "Reminder is missing its event."))}/reminder",
+            "POST",
+            JSONObject().put("action", "snooze").put("until", until.toString()),
+        )
+    fun prefs(): JSONObject = request("/api/prefs")
     fun deleteEvent(id: String): JSONObject =
         request("/api/calendar/events/${encode(requireNotBlank(id, "Event is missing its ID."))}", "DELETE")
 
@@ -214,11 +244,16 @@ class JmailApi(private val session: SessionStore) {
         )
     }
 
+    fun pushStatus(): JSONObject =
+        request("/api/v1/mobile/push-status?installationId=${encode(session.installationId)}")
+
+    fun testNotification(): JSONObject = request("/api/v1/mobile/test-notification", "POST")
+
     fun unregisterDevice() {
         request("/api/v1/mobile/devices/${encode(session.installationId)}", "DELETE")
     }
 
-    private fun encode(value: String): String = URLEncoder.encode(value, Charsets.UTF_8)
+    private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
 
     private fun requireNotBlank(value: String, message: String): String = value.trim().ifBlank { error(message) }
 

@@ -14,6 +14,7 @@ import com.google.firebase.messaging.RemoteMessage
 import com.jmail.android.JmailApplication
 import com.jmail.android.data.JmailApi
 import com.jmail.android.data.SessionStore
+import com.jmail.android.reminders.ReminderScheduler
 
 class JmailMessagingService : FirebaseMessagingService() {
     @Suppress("OVERRIDE_DEPRECATION")
@@ -27,6 +28,11 @@ class JmailMessagingService : FirebaseMessagingService() {
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
+        if (message.data["type"] == "calendar") {
+            // An event or reminder changed (possibly in the web app): reschedule.
+            ReminderScheduler.syncAsync(this)
+            return
+        }
         if (!SessionStore(this).notificationsEnabled) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -42,10 +48,18 @@ class JmailMessagingService : FirebaseMessagingService() {
         val data = message.data
         val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
             addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            // Open the announced message when the push says which one it is.
+            val uid = data["uid"]?.toIntOrNull()
+            val folder = data["folder"]
+            if (uid != null && uid > 0 && !folder.isNullOrBlank()) {
+                putExtra(EXTRA_OPEN_FOLDER, folder)
+                putExtra(EXTRA_OPEN_UID, uid)
+            }
         }
+        val notificationId = (data["messageId"] ?: System.currentTimeMillis().toString()).hashCode()
         val contentIntent = PendingIntent.getActivity(
             this,
-            0,
+            notificationId,
             launchIntent ?: Intent(),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
@@ -60,8 +74,12 @@ class JmailMessagingService : FirebaseMessagingService() {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .build()
-        manager.notify((data["messageId"] ?: System.currentTimeMillis().toString()).hashCode(), notification)
+        manager.notify(notificationId, notification)
     }
 
-    companion object { private const val CHANNEL = JmailApplication.NEW_MAIL_CHANNEL }
+    companion object {
+        private const val CHANNEL = JmailApplication.NEW_MAIL_CHANNEL
+        const val EXTRA_OPEN_FOLDER = "com.jmail.android.OPEN_FOLDER"
+        const val EXTRA_OPEN_UID = "com.jmail.android.OPEN_UID"
+    }
 }

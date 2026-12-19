@@ -3,7 +3,10 @@ package com.jmail.android
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.os.Build
+import com.jmail.android.reminders.ReminderScheduler
 
 class JmailApplication : Application() {
     override fun onCreate() {
@@ -15,17 +18,29 @@ class JmailApplication : Application() {
             // importance is locked once created, so the bump only takes effect on
             // a new channel id — retire the old DEFAULT one.
             manager.deleteNotificationChannel(LEGACY_NEW_MAIL_CHANNEL)
-            val channel = NotificationChannel(
-                NEW_MAIL_CHANNEL,
-                "New mail",
-                NotificationManager.IMPORTANCE_HIGH,
+            manager.createNotificationChannel(
+                NotificationChannel(NEW_MAIL_CHANNEL, "New mail", NotificationManager.IMPORTANCE_HIGH),
             )
-            manager.createNotificationChannel(channel)
+            manager.createNotificationChannel(
+                NotificationChannel(REMINDER_CHANNEL, "Calendar reminders", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "Event reminders with Dismiss and Snooze"
+                    enableVibration(true)
+                    setSound(
+                        RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build(),
+                    )
+                },
+            )
         }
+        ReminderScheduler.schedulePeriodicSync(this)
     }
 
     companion object {
         const val NEW_MAIL_CHANNEL = "new_mail_v2"
+        const val REMINDER_CHANNEL = "calendar_reminders"
         private const val LEGACY_NEW_MAIL_CHANNEL = "new_mail"
     }
 }
