@@ -1,5 +1,33 @@
 # jmailandroid Release Notes
 
+## 0.3.0
+
+### New
+
+- Pinch to zoom HTML messages, and drag to move around while zoomed in.
+- Search shows the newest 20 matches in each category, with a "Load more" link for the rest.
+- A "24-hour time" setting under Settings > Appearance, shared with the web app. Times are 12-hour by
+  default.
+
+### Changed
+
+- All images in a message, including ones embedded in it, stay hidden until you tap "Show images".
+- Links are turned off in messages in the Junk folder.
+- Message contents is now the last search category, below Subject, To, From and Contacts.
+- The message list shows the time for today, the weekday for the six days before, then the month and
+  day, and adds the year once a message is a year old. An opened message shows its full date and time.
+
+### Fixed
+
+- Search results stay in place when you return to the app.
+- If searching message contents fails, the other results stay and you can try again.
+- Recipients without a name no longer show as "null".
+
+### Deployment Notes
+
+- Deploy the matching jmail server (commit `0684a3c` or later) first. With an older server, search
+  still works but without the 20-match limit or "Load more".
+
 ## 0.1.0
 
 Initial Android client preview for compatible jmail servers.
