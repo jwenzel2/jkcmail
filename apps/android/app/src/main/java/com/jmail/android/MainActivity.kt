@@ -29,12 +29,14 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -82,6 +84,7 @@ import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Drafts
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Lock
@@ -123,6 +126,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.Scaffold
@@ -144,18 +148,25 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -186,11 +197,16 @@ import androidx.compose.ui.window.DialogProperties
 import com.jmail.android.data.EventInput
 import com.jmail.android.data.JmailApi
 import com.jmail.android.data.SEARCH_PAGE_SIZE
+import com.jmail.android.mail.Participant
+import com.jmail.android.mail.ThreadRow
 import com.jmail.android.mail.authMethodLabel
 import com.jmail.android.mail.authSummary
 import com.jmail.android.mail.formatFullDate
 import com.jmail.android.mail.formatListDate
+import com.jmail.android.mail.participantNames
+import com.jmail.android.mail.replyRecipients
 import com.jmail.android.mail.timePattern
+import com.jmail.android.mail.without
 import com.jmail.android.push.JmailMessagingService
 import com.jmail.android.push.MailEvents
 import com.jmail.android.reminders.REMINDER_MINUTES_OPTIONS
@@ -198,6 +214,7 @@ import com.jmail.android.reminders.ReminderCenter
 import com.jmail.android.reminders.ReminderScheduler
 import com.jmail.android.reminders.reminderLabel
 import com.jmail.android.ui.MessageHtmlBody
+import com.jmail.android.ui.MailSettings
 import com.jmail.android.ui.TimeFormat
 import com.jmail.android.ui.embedInlineImages
 import com.jmail.android.ui.hasImages
@@ -208,8 +225,11 @@ import com.jmail.android.data.SessionStore
 import com.jmail.android.data.SessionStore.Companion.normalizeServerUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -223,6 +243,7 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import kotlin.math.absoluteValue
+import kotlin.math.roundToInt
 
 // Browsers known to expose USB/NFC FIDO2 security keys to WebAuthn pages. The
 // user's default browser still wins when it supports Custom Tabs; this is the
@@ -560,8 +581,17 @@ private fun MainShell(
         }
     }
     LaunchedEffect(Unit) {
-        TimeFormat.use24Hour = api.use24HourTime
-        runCatching { withContext(Dispatchers.IO) { api.loadUse24HourTime() } }.onSuccess { TimeFormat.use24Hour = it }
+        fun applyPrefs() {
+            TimeFormat.use24Hour = api.use24HourTime
+            MailSettings.groupConversations = api.groupConversations
+        }
+        applyPrefs()
+        runCatching { withContext(Dispatchers.IO) { api.loadPrefs() } }.onSuccess { applyPrefs() }
+    }
+    LaunchedEffect(Unit) {
+        MailSettings.selfEmail = ""
+        runCatching { withContext(Dispatchers.IO) { api.me().optJSONObject("user")?.cleanString("email") } }
+            .onSuccess { MailSettings.selfEmail = it.orEmpty() }
     }
     ReminderCenter(api, openRequested = openReminders, onOpenHandled = onOpenRemindersHandled)
     composeDraft?.let {
@@ -652,6 +682,8 @@ private fun AccountScreen(
             MailFilter.Starred -> message.optBoolean("flagged")
         }
     }
+    // Drafts are opened one by one for editing.
+    val threads = MailSettings.groupConversations && !isDraftsFolder(folder, folders)
     val mailBusy = loading || loadingMore || bulkActionInFlight || messageActionUids.isNotEmpty()
     // A new-mail push reloads the list straight away when it's for this folder.
     // Collected here, before the early returns below, so it also runs while a
@@ -739,9 +771,18 @@ private fun AccountScreen(
             }
         }
         searchGroupOf = searchGroupOf - uids
-        messages.removeAll { it.messageUid() in uids }
+        // A conversation keeps its row while any of its messages are left here.
+        val left = messages.mapNotNull { row ->
+            if (row.rowUids().none { it in uids }) {
+                row
+            } else {
+                ThreadRow(row.rowUids(), row.threadCount()).without(uids)?.let { row.withThread(it) }
+            }
+        }
+        messages.clear()
+        messages.addAll(left)
     }
-    LaunchedEffect(Unit, folder, refreshNonce, activeSearch) {
+    LaunchedEffect(Unit, folder, refreshNonce, activeSearch, threads) {
         loading = true
         error = null
         searchRun++
@@ -752,7 +793,7 @@ private fun AccountScreen(
         runCatching { withContext(Dispatchers.IO) { api.folders() } }.onSuccess { folders.replace(it) }
         if (activeSearch.isBlank()) {
             runCatching {
-                withContext(Dispatchers.IO) { api.messagePage(folder, 1, fresh = true) }
+                withContext(Dispatchers.IO) { api.messagePage(folder, 1, fresh = true, threads = threads) }
             }.onSuccess { page ->
                 val pageMessages = page.messagePageItems()
                 messages.replace(pageMessages)
@@ -760,7 +801,7 @@ private fun AccountScreen(
                 val total = page.optInt("total", pageMessages.length())
                 val pageSize = page.optInt("pageSize", pageMessages.length())
                 hasMoreMessages = currentPage * pageSize < total
-            }.onFailure { error = it.message }
+            }.onFailure { if (it is CancellationException) throw it else error = it.message }
         } else {
             // Subject, To and From come back quickly and show first; the body
             // search takes longer, so its matches are added as they are found.
@@ -784,7 +825,7 @@ private fun AccountScreen(
         if (loadingMore || activeSearch.isNotBlank() || !hasMoreMessages) return
         loadingMore = true
         Thread {
-            runCatching { api.messagePage(folder, currentPage + 1) }
+            runCatching { api.messagePage(folder, currentPage + 1, threads = threads) }
                 .onSuccess { page ->
                     runOnMain {
                         val pageMessages = page.messagePageItems()
@@ -800,12 +841,31 @@ private fun AccountScreen(
         }.start()
     }
     fun replaceMessage(uid: Int, patch: JSONObject.() -> Unit) {
-        val index = messages.indexOfFirst { it.messageUid() == uid }
+        val index = messages.indexOfFirst { uid in it.rowUids() }
         if (index >= 0) {
             messages[index] = JSONObject(messages[index].toString()).apply(patch)
         }
     }
-    fun runMessageAction(message: JSONObject, action: String, removeFromList: Boolean = false, patch: (JSONObject.() -> Unit)? = null) {
+    /** Follows read and starred changes made while reading [read], the open conversation's messages in this folder. */
+    fun syncRows(read: List<JSONObject>) {
+        messages.toList().forEachIndexed { index, row ->
+            val uids = row.rowUids()
+            val covered = read.filter { it.messageUid() in uids }
+            if (covered.isEmpty()) return@forEachIndexed
+            val seen = covered.all { it.optBoolean("seen") }
+            val flagged = covered.any { it.optBoolean("flagged") }
+            if (seen != row.optBoolean("seen") || flagged != row.optBoolean("flagged")) {
+                messages[index] = JSONObject(row.toString()).put("seen", seen).put("flagged", flagged)
+            }
+        }
+    }
+    /** Runs [action] on [uids], by default just the newest message of the row. */
+    fun runMessageAction(
+        message: JSONObject,
+        action: String,
+        uids: List<Int> = listOfNotNull(message.messageUid()),
+        patch: (JSONObject.() -> Unit)? = null,
+    ) {
         val uid = message.messageUid()
         if (uid == null) {
             error = "Message is missing its UID."
@@ -815,10 +875,9 @@ private fun AccountScreen(
         messageActionUids = messageActionUids + uid
         error = null
         Thread {
-            runCatching { api.action(folder, uid, action) }
+            runCatching { api.action(folder, uids, action) }
                 .onSuccess {
                     runOnMain {
-                        if (removeFromList) removeMessages(setOf(uid))
                         patch?.let { replaceMessage(uid, it) }
                         messageActionUids = messageActionUids - uid
                         if (searchQuery.isBlank()) refreshNonce++
@@ -921,26 +980,58 @@ private fun AccountScreen(
             selected = null
             return@let
         }
-        MessageDetailScreen(
-            api = api,
-            summary = it,
-            folder = folder,
-            folders = folders,
-            isJunk = isJunkFolder(folder, folders),
-            back = { selected = null },
-            compose = { draft ->
-                selected = null
-                compose(draft)
-            },
-            afterAction = {
-                removeMessages(setOf(selectedUid))
-                selected = null
-            },
-            afterPatch = { patch ->
-                replaceMessage(selectedUid, patch)
-                selected = JSONObject(it.toString()).apply(patch)
-            },
-        )
+        val single: @Composable () -> Unit = {
+            MessageDetailScreen(
+                api = api,
+                summary = it,
+                folder = folder,
+                folders = folders,
+                isJunk = isJunkFolder(folder, folders),
+                back = { selected = null },
+                compose = { draft ->
+                    selected = null
+                    compose(draft)
+                },
+                afterAction = {
+                    removeMessages(setOf(selectedUid))
+                    selected = null
+                },
+                afterPatch = { patch ->
+                    replaceMessage(selectedUid, patch)
+                    selected = JSONObject(it.toString()).apply(patch)
+                },
+            )
+        }
+        // Search results and notifications name a single message, so only the
+        // server knows whether it's part of a conversation.
+        val isLoneMessage = activeSearch.isNotBlank() || !it.has("date")
+        if (threads && (isLoneMessage || it.threadCount() > 1)) {
+            key(folder, selectedUid) {
+                ConversationScreen(
+                    api = api,
+                    folder = folder,
+                    uid = selectedUid,
+                    focusUid = selectedUid.takeIf { isLoneMessage },
+                    folders = folders,
+                    refreshKey = refreshNonce,
+                    back = { selected = null },
+                    compose = { draft ->
+                        selected = null
+                        compose(draft)
+                    },
+                    onChanged = { read -> syncRows(read) },
+                    onRemoved = { uids, close ->
+                        removeMessages(uids)
+                        if (close && selected?.messageUid() == selectedUid) selected = null
+                        // The row may now stand for another message.
+                        if (searchQuery.isBlank()) refreshNonce++
+                    },
+                    single = single,
+                )
+            }
+        } else {
+            single()
+        }
         return
     }
     Box(Modifier.fillMaxSize()) {
@@ -1193,14 +1284,17 @@ private fun AccountScreen(
                 val flagged = message.optBoolean("flagged")
                 val hasAttachments = message.optBoolean("hasAttachments")
                 val uid = message.messageUid()
-                val selectedForBulk = uid != null && selectedMessageUids.contains(uid)
+                val rowUids = message.rowUids()
+                val threadCount = message.threadCount()
+                val selectedForBulk = rowUids.any { it in selectedMessageUids }
                 val actionInFlight = uid != null && messageActionUids.contains(uid)
                 val rowEnabled = uid != null && !mailBusy && !actionInFlight
                 val sender = message.senderDisplay()
+                val senders = if (threadCount > 1) message.participantDisplay().ifBlank { sender } else sender
                 fun toggleSelection() {
-                    val rowUid = uid ?: return
+                    if (uid == null) return
                     selectedMessageUids =
-                        if (selectedForBulk) selectedMessageUids - rowUid else selectedMessageUids + rowUid
+                        if (selectedForBulk) selectedMessageUids - rowUids.toSet() else selectedMessageUids + rowUids
                     if (!selectingMessages) selectingMessages = true
                     confirmingBulkDelete = false
                 }
@@ -1237,14 +1331,28 @@ private fun AccountScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(
-                                    sender,
-                                    modifier = Modifier.weight(1f),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = if (seen) FontWeight.Normal else FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Row(
+                                    Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        senders,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = if (seen) FontWeight.Normal else FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (threadCount > 1) {
+                                        Text(
+                                            "$threadCount",
+                                            modifier = Modifier.semantics { contentDescription = "$threadCount messages" },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
                                 if (hasAttachments) {
                                     Icon(
                                         Icons.Default.AttachFile,
@@ -1287,6 +1395,8 @@ private fun AccountScreen(
                                         runMessageAction(
                                             message,
                                             if (flagged) "unflag" else "flag",
+                                            // Any starred message stars the row, so unstarring covers them all.
+                                            uids = if (flagged) rowUids else listOfNotNull(uid),
                                             patch = { put("flagged", !flagged) },
                                         )
                                     },
@@ -1955,18 +2065,12 @@ private fun MessageDetailScreen(
     afterPatch: (JSONObject.() -> Unit) -> Unit,
 ) {
     var detail by remember { mutableStateOf<JSONObject?>(null) }
-    // The HTML being shown and whether it was prepared with its images.
-    var body by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var moving by remember { mutableStateOf(false) }
     var confirmingDelete by remember { mutableStateOf(false) }
     var acting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var attachmentStatus by remember { mutableStateOf<String?>(null) }
-    var downloadingPartId by remember { mutableStateOf<String?>(null) }
-    var showImages by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var showingHeaders by remember { mutableStateOf(false) }
-    var showingAuth by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val uid = summary.optInt("uid")
 
@@ -2046,11 +2150,7 @@ private fun MessageDetailScreen(
 
     LaunchedEffect(uid, folder) {
         detail = null
-        body = null
         error = null
-        attachmentStatus = null
-        downloadingPartId = null
-        showImages = false
         moving = false
         confirmingDelete = false
         runCatching { withContext(Dispatchers.IO) { api.message(folder, uid) } }
@@ -2062,23 +2162,7 @@ private fun MessageDetailScreen(
             .onFailure { error = it.message }
     }
 
-    val loadedHtml = detail?.cleanString("html")
-    LaunchedEffect(loadedHtml, showImages) {
-        val html = loadedHtml ?: return@LaunchedEffect
-        // Embedded (cid:) images are message parts. Like remote ones, they are
-        // only fetched and shown once the user asks for images.
-        val rendered = if (!showImages) html else withContext(Dispatchers.IO) {
-            runCatching {
-                embedInlineImages(html, inlineParts(detail?.optJSONArray("attachments"))) { partId ->
-                    api.downloadAttachment(folder, uid, partId)
-                }
-            }.getOrDefault(html)
-        }
-        body = rendered to showImages
-    }
-
     val message = detail
-    val auth = remember(message) { message?.let { authSummary(it.optString("rawHeaders")) } }
 
     Scaffold(
         topBar = {
@@ -2159,32 +2243,11 @@ private fun MessageDetailScreen(
         },
         bottomBar = {
             message?.let { message ->
-                Surface(tonalElevation = 3.dp) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        FilledTonalButton(
-                            onClick = { compose(replyDraft(message, folder, uid)) },
-                            enabled = !acting,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.Reply, null, modifier = Modifier.size(18.dp))
-                            Text("Reply", modifier = Modifier.padding(start = 8.dp))
-                        }
-                        FilledTonalButton(
-                            onClick = { compose(forwardDraft(message)) },
-                            enabled = !acting,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.Forward, null, modifier = Modifier.size(18.dp))
-                            Text("Forward", modifier = Modifier.padding(start = 8.dp))
-                        }
-                    }
-                }
+                ReplyBar(
+                    enabled = !acting,
+                    onReply = { compose(replyDraft(message, folder, uid)) },
+                    onForward = { compose(forwardDraft(message)) },
+                )
             }
         },
     ) { padding ->
@@ -2205,189 +2268,20 @@ private fun MessageDetailScreen(
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
             )
-            val sender = message.senderDisplay()
-            val senderAddress = message.optJSONArray("from")?.optJSONObject(0)?.cleanString("address")
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                SenderAvatar(label = sender, selected = false, enabled = false, onClick = {})
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            sender,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (auth?.hasFailure == true) {
-                            IconButton(onClick = { showingAuth = true }, modifier = Modifier.size(28.dp)) {
-                                Icon(
-                                    Icons.Default.Error,
-                                    "Sender authentication failed",
-                                    tint = Color(0xFFD32F2F),
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                        }
-                    }
-                    if (senderAddress != null && !senderAddress.equals(sender, ignoreCase = true)) {
-                        SelectionContainer {
-                            Text(
-                                senderAddress,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    Text(
-                        addressLine("To", message.optJSONArray("to")),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        formatFullDate(message.optString("date"), TimeFormat.use24Hour),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            HorizontalDivider()
-            attachmentStatus?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
-            if (moving) {
-                Text("Move to", style = MaterialTheme.typography.titleMedium)
-                folders.filter { it.optBoolean("selectable", true) && it.optString("path") != folder }.forEach { target ->
-                    val targetPath = target.optString("path")
-                    Button(
-                        onClick = { runDetailMoveAction(targetPath) },
-                        enabled = !acting,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(target.optString("name").ifBlank { targetPath })
-                    }
-                }
-            }
-            val html = message.cleanString("html")
-            val embeddedCids = remember(html) { html?.let { referencedCids(it) } ?: emptySet() }
-            // Inline images shown in the body aren't listed again as attachments.
-            val attachments = message.optJSONArray("attachments").let { array ->
-                array?.objects().orEmpty().filterNot { part ->
-                    val cid = part.cleanString("contentId")?.trim('<', '>')?.lowercase()
-                    part.optBoolean("inline") && cid != null && cid in embeddedCids
-                }
-            }
-            if (attachments.isNotEmpty()) {
-                Text("Attachments", style = MaterialTheme.typography.titleMedium)
-                attachments.forEach { attachment ->
-                    val partId = attachment.cleanString("partId")
-                    val filename = attachment.cleanString("filename") ?: "Attachment"
-                    val contentType = attachment.optString("contentType").ifBlank { "application/octet-stream" }
-                    val downloading = downloadingPartId == partId
-                    val attachmentDownloadInFlight = downloadingPartId != null
-                    Card(Modifier.fillMaxWidth()) {
-                        Row(
-                            Modifier.padding(12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+            MessageContent(api, message, folder, uid, isJunk, scrollState) {
+                if (moving) {
+                    Text("Move to", style = MaterialTheme.typography.titleMedium)
+                    folders.filter { it.optBoolean("selectable", true) && it.optString("path") != folder }.forEach { target ->
+                        val targetPath = target.optString("path")
+                        Button(
+                            onClick = { runDetailMoveAction(targetPath) },
+                            enabled = !acting,
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Icon(Icons.Default.AttachFile, null, tint = MaterialTheme.colorScheme.primary)
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    filename,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    "$contentType · ${formatBytes(attachment.optLong("size"))}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            TextButton(enabled = partId != null && !attachmentDownloadInFlight, onClick = {
-                                val attachmentPartId = partId ?: return@TextButton
-                                downloadingPartId = attachmentPartId
-                                error = null
-                                attachmentStatus = "Downloading $filename..."
-                                Thread {
-                                    runCatching { api.downloadAttachment(folder, uid, attachmentPartId) }
-                                        .onSuccess { bytes ->
-                                            runOnMain {
-                                                runCatching {
-                                                    shareAttachment(context, filename, contentType, bytes)
-                                                }.onSuccess {
-                                                    downloadingPartId = null
-                                                    attachmentStatus = "Downloaded $filename (${formatBytes(bytes.size.toLong())})"
-                                                }.onFailure {
-                                                    downloadingPartId = null
-                                                    error = it.message
-                                                }
-                                            }
-                                        }
-                                        .onFailure {
-                                            runOnMain {
-                                                downloadingPartId = null
-                                                error = it.message
-                                            }
-                                        }
-                                }.start()
-                            }) { Text(if (downloading) "Downloading..." else "Download") }
+                            Text(target.optString("name").ifBlank { targetPath })
                         }
                     }
                 }
-            }
-            val text = message.optString("text")
-            if (html != null) {
-                if (isJunk) {
-                    Text(
-                        "This message is in Junk, so its links are turned off.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                val rendered = body
-                if (rendered?.second != true && hasImages(html)) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            "Images are hidden.",
-                            modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        TextButton(onClick = { showImages = true }, enabled = !showImages) {
-                            Text(if (showImages) "Loading images..." else "Show images")
-                        }
-                    }
-                }
-                if (rendered == null) {
-                    Text("Loading message body...", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                } else {
-                    MessageHtmlBody(
-                        html = rendered.first,
-                        showImages = rendered.second,
-                        linksEnabled = !isJunk,
-                        scrollState = scrollState,
-                    ) { url ->
-                        runCatching {
-                            CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url))
-                        }
-                    }
-                }
-            } else {
-                SelectionContainer { Text(text) }
             }
         }
     }
@@ -2412,8 +2306,224 @@ private fun MessageDetailScreen(
     if (showingHeaders && message != null) {
         MessageHeadersDialog(message.optString("rawHeaders")) { showingHeaders = false }
     }
+}
 
-    if (showingAuth && auth != null) {
+/**
+ * One message's sender, attachments and body, for a Column scrolled by
+ * [scrollState]. [belowHeader] goes between the sender and the rest.
+ */
+@Composable
+private fun MessageContent(
+    api: JmailApi,
+    message: JSONObject,
+    folder: String,
+    uid: Int,
+    isJunk: Boolean,
+    scrollState: ScrollState,
+    belowHeader: @Composable () -> Unit = {},
+) {
+    // The HTML being shown and whether it was prepared with its images.
+    var body by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var attachmentStatus by remember { mutableStateOf<String?>(null) }
+    var downloadingPartId by remember { mutableStateOf<String?>(null) }
+    var showImages by remember { mutableStateOf(false) }
+    var showingAuth by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val auth = remember(message) { authSummary(message.optString("rawHeaders")) }
+
+    val loadedHtml = message.cleanString("html")
+    LaunchedEffect(loadedHtml, showImages) {
+        val html = loadedHtml ?: return@LaunchedEffect
+        // Embedded (cid:) images are message parts. Like remote ones, they are
+        // only fetched and shown once the user asks for images.
+        val rendered = if (!showImages) html else withContext(Dispatchers.IO) {
+            runCatching {
+                embedInlineImages(html, inlineParts(message.optJSONArray("attachments"))) { partId ->
+                    api.downloadAttachment(folder, uid, partId)
+                }
+            }.getOrDefault(html)
+        }
+        body = rendered to showImages
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        val sender = message.senderDisplay()
+        val senderAddress = message.optJSONArray("from")?.optJSONObject(0)?.cleanString("address")
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SenderAvatar(label = sender, selected = false, enabled = false, onClick = {})
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        sender,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (auth.hasFailure) {
+                        IconButton(onClick = { showingAuth = true }, modifier = Modifier.size(28.dp)) {
+                            Icon(
+                                Icons.Default.Error,
+                                "Sender authentication failed",
+                                tint = Color(0xFFD32F2F),
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+                if (senderAddress != null && !senderAddress.equals(sender, ignoreCase = true)) {
+                    SelectionContainer {
+                        Text(
+                            senderAddress,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Text(
+                    addressLine("To", message.optJSONArray("to")),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    formatFullDate(message.optString("date"), TimeFormat.use24Hour),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        HorizontalDivider()
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        attachmentStatus?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+        belowHeader()
+        val html = message.cleanString("html")
+        val embeddedCids = remember(html) { html?.let { referencedCids(it) } ?: emptySet() }
+        // Inline images shown in the body aren't listed again as attachments.
+        val attachments = message.optJSONArray("attachments").let { array ->
+            array?.objects().orEmpty().filterNot { part ->
+                val cid = part.cleanString("contentId")?.trim('<', '>')?.lowercase()
+                part.optBoolean("inline") && cid != null && cid in embeddedCids
+            }
+        }
+        if (attachments.isNotEmpty()) {
+            Text("Attachments", style = MaterialTheme.typography.titleMedium)
+            attachments.forEach { attachment ->
+                val partId = attachment.cleanString("partId")
+                val filename = attachment.cleanString("filename") ?: "Attachment"
+                val contentType = attachment.optString("contentType").ifBlank { "application/octet-stream" }
+                val downloading = downloadingPartId == partId
+                val attachmentDownloadInFlight = downloadingPartId != null
+                Card(Modifier.fillMaxWidth()) {
+                    Row(
+                        Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Default.AttachFile, null, tint = MaterialTheme.colorScheme.primary)
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                filename,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                "$contentType · ${formatBytes(attachment.optLong("size"))}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        TextButton(enabled = partId != null && !attachmentDownloadInFlight, onClick = {
+                            val attachmentPartId = partId ?: return@TextButton
+                            downloadingPartId = attachmentPartId
+                            error = null
+                            attachmentStatus = "Downloading $filename..."
+                            Thread {
+                                runCatching { api.downloadAttachment(folder, uid, attachmentPartId) }
+                                    .onSuccess { bytes ->
+                                        runOnMain {
+                                            runCatching {
+                                                shareAttachment(context, filename, contentType, bytes)
+                                            }.onSuccess {
+                                                downloadingPartId = null
+                                                attachmentStatus = "Downloaded $filename (${formatBytes(bytes.size.toLong())})"
+                                            }.onFailure {
+                                                downloadingPartId = null
+                                                error = it.message
+                                            }
+                                        }
+                                    }
+                                    .onFailure {
+                                        runOnMain {
+                                            downloadingPartId = null
+                                            error = it.message
+                                        }
+                                    }
+                            }.start()
+                        }) { Text(if (downloading) "Downloading..." else "Download") }
+                    }
+                }
+            }
+        }
+        val text = message.optString("text")
+        if (html != null) {
+            if (isJunk) {
+                Text(
+                    "This message is in Junk, so its links are turned off.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            val rendered = body
+            if (rendered?.second != true && hasImages(html)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "Images are hidden.",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(onClick = { showImages = true }, enabled = !showImages) {
+                        Text(if (showImages) "Loading images..." else "Show images")
+                    }
+                }
+            }
+            if (rendered == null) {
+                Text("Loading message body...", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                MessageHtmlBody(
+                    html = rendered.first,
+                    showImages = rendered.second,
+                    linksEnabled = !isJunk,
+                    scrollState = scrollState,
+                ) { url ->
+                    runCatching {
+                        CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url))
+                    }
+                }
+            }
+        } else {
+            SelectionContainer { Text(text) }
+        }
+    }
+
+    if (showingAuth) {
         AlertDialog(
             onDismissRequest = { showingAuth = false },
             icon = { Icon(Icons.Default.Error, null, tint = Color(0xFFD32F2F)) },
@@ -2422,7 +2532,7 @@ private fun MessageDetailScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         "This message failed sender authentication, so it may not really be from " +
-                            (message?.optJSONArray("from")?.optJSONObject(0)?.cleanString("address") ?: "this sender") +
+                            (message.optJSONArray("from")?.optJSONObject(0)?.cleanString("address") ?: "this sender") +
                             ". Be careful with links and attachments.",
                     )
                     auth.checks.forEach { check ->
@@ -2443,6 +2553,495 @@ private fun MessageDetailScreen(
             },
             confirmButton = { TextButton(onClick = { showingAuth = false }) { Text("OK") } },
         )
+    }
+}
+
+@Composable
+private fun ReplyBar(enabled: Boolean, onReply: () -> Unit, onForward: () -> Unit) {
+    Surface(tonalElevation = 3.dp) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            FilledTonalButton(onClick = onReply, enabled = enabled, modifier = Modifier.weight(1f)) {
+                Icon(Icons.AutoMirrored.Filled.Reply, null, modifier = Modifier.size(18.dp))
+                Text("Reply", modifier = Modifier.padding(start = 8.dp))
+            }
+            FilledTonalButton(onClick = onForward, enabled = enabled, modifier = Modifier.weight(1f)) {
+                Icon(Icons.AutoMirrored.Filled.Forward, null, modifier = Modifier.size(18.dp))
+                Text("Forward", modifier = Modifier.padding(start = 8.dp))
+            }
+        }
+    }
+}
+
+private fun conversationKey(message: JSONObject): String = "${message.optString("folder")}:${message.optInt("uid")}"
+
+/**
+ * The conversation around message [uid] of [folder], oldest message first.
+ * Unread messages, the newest one and [focusUid] start expanded; expanding a
+ * message is what loads it and marks it read. A message on its own, or one
+ * whose conversation can't be loaded, is shown by [single] instead.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ConversationScreen(
+    api: JmailApi,
+    folder: String,
+    uid: Int,
+    focusUid: Int?,
+    folders: List<JSONObject>,
+    refreshKey: Int,
+    back: () -> Unit,
+    compose: (ComposeDraft) -> Unit,
+    /** Called with the listed folder's messages when their read or starred state may have changed. */
+    onChanged: (List<JSONObject>) -> Unit,
+    /** Called when messages were moved or deleted: those of the listed folder, and whether none are left in it. */
+    onRemoved: (Set<Int>, Boolean) -> Unit,
+    single: @Composable () -> Unit,
+) {
+    var messages by remember { mutableStateOf<List<JSONObject>?>(null) }
+    var showSingle by remember { mutableStateOf(false) }
+    // Decided when a message first appears, so marking it read doesn't fold it again.
+    var expanded by remember { mutableStateOf(mapOf<String, Boolean>()) }
+    var details by remember { mutableStateOf(mapOf<String, JSONObject>()) }
+    var startKey by remember { mutableStateOf<String?>(null) }
+    var startY by remember { mutableStateOf<Int?>(null) }
+    var acting by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf<List<JSONObject>?>(null) }
+    var pendingMove by remember { mutableStateOf<List<JSONObject>?>(null) }
+    var shownHeaders by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val scrollState = rememberScrollState()
+
+    val shown = messages.orEmpty()
+    // Actions on the conversation cover its messages in this folder only, so
+    // deleting it from the Inbox keeps your replies in Sent.
+    val own = shown.filter { it.optString("folder") == folder }
+    val anchorUid = if (own.isEmpty() || own.any { it.messageUid() == uid }) uid else own.last().optInt("uid")
+
+    LaunchedEffect(anchorUid, refreshKey) {
+        if (showSingle) return@LaunchedEffect
+        runCatching { withContext(Dispatchers.IO) { api.conversation(folder, anchorUid).objects() } }
+            .onSuccess { loaded ->
+                if (messages == null && loaded.size <= 1) {
+                    showSingle = true
+                } else if (loaded.isNotEmpty()) {
+                    val isFocus = { message: JSONObject ->
+                        focusUid != null && message.optString("folder") == folder && message.messageUid() == focusUid
+                    }
+                    expanded = loaded.associate { message ->
+                        val key = conversationKey(message)
+                        key to (expanded[key] ?: (!message.optBoolean("seen") || message === loaded.last() || isFocus(message)))
+                    }
+                    if (startKey == null) {
+                        val start = loaded.firstOrNull(isFocus) ?: loaded.first { expanded[conversationKey(it)] == true }
+                        startKey = conversationKey(start)
+                    }
+                    messages = loaded
+                }
+            }
+            .onFailure {
+                if (it is CancellationException) throw it
+                // A failed reload keeps what is already shown.
+                if (messages == null) showSingle = true
+            }
+    }
+    if (showSingle) {
+        single()
+        return
+    }
+
+    // Start at the first expanded message, past the ones already read. Messages
+    // load in one by one, so keep at it for a moment unless the user scrolls.
+    LaunchedEffect(startKey) {
+        if (startKey == null) return@LaunchedEffect
+        var last = scrollState.value
+        withTimeoutOrNull(5_000) {
+            snapshotFlow { startY?.let { minOf(it, scrollState.maxValue) } }
+                .filterNotNull()
+                .takeWhile { !scrollState.isScrollInProgress && scrollState.value == last }
+                .collect { target ->
+                    scrollState.scrollTo(target)
+                    last = scrollState.value
+                }
+        }
+    }
+
+    fun patchMessages(keys: Set<String>, patch: JSONObject.() -> Unit) {
+        val patched = messages.orEmpty().map { message ->
+            if (conversationKey(message) in keys) JSONObject(message.toString()).apply(patch) else message
+        }
+        messages = patched
+        onChanged(patched.filter { it.optString("folder") == folder })
+    }
+
+    /** Runs [action] on [targets], which share a folder. Without a [patch] they leave that folder. */
+    fun run(targets: List<JSONObject>, action: String, targetFolder: String? = null, patch: (JSONObject.() -> Unit)? = null) {
+        val from = targets.firstOrNull()?.optString("folder") ?: return
+        val uids = targets.mapNotNull { it.messageUid() }
+        val keys = targets.map(::conversationKey).toSet()
+        acting = true
+        error = null
+        Thread {
+            runCatching { api.action(from, uids, action, targetFolder) }
+                .onSuccess { result ->
+                    runOnMain {
+                        acting = false
+                        pendingDelete = null
+                        pendingMove = null
+                        if (patch != null) {
+                            patchMessages(keys, patch)
+                        } else {
+                            if (action == "markSpam" || action == "notSpam") {
+                                showSpamReport(context, action == "markSpam", result)
+                            }
+                            val left = messages.orEmpty().filterNot { conversationKey(it) in keys }
+                            // Keep the last view while closing, rather than flash an empty one.
+                            val close = left.none { it.optString("folder") == folder }
+                            if (!close) messages = left
+                            onRemoved(if (from == folder) uids.toSet() else emptySet(), close)
+                        }
+                    }
+                }
+                .onFailure {
+                    runOnMain {
+                        acting = false
+                        pendingDelete = null
+                        pendingMove = null
+                        error = it.message
+                    }
+                }
+        }.start()
+    }
+
+    fun reply(message: JSONObject, detail: JSONObject) =
+        compose(replyDraft(detail, message.optString("folder"), message.optInt("uid")))
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(folderDisplayName(folder)) },
+                navigationIcon = {
+                    IconButton(back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                },
+                actions = {
+                    if (own.isNotEmpty()) {
+                        IconButton(onClick = { pendingDelete = own }, enabled = !acting) {
+                            Icon(Icons.Default.Delete, "Delete conversation")
+                        }
+                        Box {
+                            IconButton(onClick = { menuOpen = true }, enabled = !acting) {
+                                Icon(Icons.Default.MoreVert, "Conversation options")
+                            }
+                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("Move conversation") },
+                                    onClick = {
+                                        menuOpen = false
+                                        pendingMove = own
+                                    },
+                                )
+                                val isJunk = isJunkFolder(folder, folders)
+                                DropdownMenuItem(
+                                    text = { Text(if (isJunk) "Conversation is not spam" else "Report conversation as spam") },
+                                    onClick = {
+                                        menuOpen = false
+                                        run(own, if (isJunk) "notSpam" else "markSpam")
+                                    },
+                                )
+                            }
+                        }
+                    }
+                },
+            )
+        },
+        bottomBar = {
+            val newest = shown.lastOrNull()
+            val detail = newest?.let { details[conversationKey(it)] }
+            if (newest != null && detail != null) {
+                ReplyBar(
+                    enabled = !acting,
+                    onReply = { reply(newest, detail) },
+                    onForward = { compose(forwardDraft(detail)) },
+                )
+            }
+        },
+    ) { padding ->
+        // Not a LazyColumn, for the same reason as in MessageDetailScreen.
+        Column(
+            Modifier.fillMaxSize().padding(padding).verticalScroll(scrollState).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (messages == null) {
+                Text("Loading conversation...")
+                return@Column
+            }
+            Column {
+                Text(
+                    shown.first().optString("subject").ifBlank { "(No subject)" },
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    "${shown.size} message${if (shown.size == 1) "" else "s"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            shown.forEach { message ->
+                val messageKey = conversationKey(message)
+                val messageFolder = message.optString("folder")
+                key(messageKey) {
+                    OutlinedCard(
+                        Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (messageKey == startKey) {
+                                    Modifier.onGloballyPositioned { startY = it.positionInParent().y.roundToInt() }
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                    ) {
+                        // Named only when it differs from the folder being read.
+                        val folderLabel = messageFolder.takeIf { it != folder }?.let(::folderDisplayName)
+                        if (expanded[messageKey] == true) {
+                            val seen = message.optBoolean("seen")
+                            val flagged = message.optBoolean("flagged")
+                            ExpandedMessage(
+                                api = api,
+                                message = message,
+                                detail = details[messageKey],
+                                folderLabel = folderLabel,
+                                isJunk = isJunkFolder(messageFolder, folders),
+                                enabled = !acting,
+                                scrollState = scrollState,
+                                onLoaded = { detail ->
+                                    details = details + (messageKey to detail)
+                                    // Loading marks the message read on the server; show it here and in the list.
+                                    if (!seen && detail.optBoolean("seen")) patchMessages(setOf(messageKey)) { put("seen", true) }
+                                },
+                                onCollapse = { expanded = expanded + (messageKey to false) },
+                                onStar = {
+                                    run(listOf(message), if (flagged) "unflag" else "flag") { put("flagged", !flagged) }
+                                },
+                                onToggleSeen = {
+                                    run(listOf(message), if (seen) "markUnseen" else "markSeen") { put("seen", !seen) }
+                                },
+                                onReply = { reply(message, it) },
+                                onForward = { compose(forwardDraft(it)) },
+                                onMove = { pendingMove = listOf(message) },
+                                onDelete = { pendingDelete = listOf(message) },
+                                onShowHeaders = { shownHeaders = it.optString("rawHeaders") },
+                            )
+                        } else {
+                            CollapsedMessage(message, folderLabel) { expanded = expanded + (messageKey to true) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pendingDelete?.let { targets ->
+        AlertDialog(
+            onDismissRequest = { if (!acting) pendingDelete = null },
+            icon = { Icon(Icons.Default.Delete, null) },
+            title = { Text(if (targets.size == 1) "Delete this message?" else "Delete ${targets.size} messages?") },
+            text = {
+                val from = folderDisplayName(targets.first().optString("folder"))
+                Text(
+                    if (targets.size == 1) {
+                        "This moves the message out of $from."
+                    } else {
+                        "This moves the conversation's messages out of $from. Its messages in other folders stay."
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { run(targets, "delete") }, enabled = !acting) {
+                    Text(if (acting) "Deleting..." else "Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }, enabled = !acting) { Text("Cancel") }
+            },
+        )
+    }
+
+    pendingMove?.let { targets ->
+        val from = targets.first().optString("folder")
+        AlertDialog(
+            onDismissRequest = { if (!acting) pendingMove = null },
+            title = { Text(if (targets.size == 1) "Move message to" else "Move ${targets.size} messages to") },
+            text = {
+                LazyColumn {
+                    items(folders.filter { it.optBoolean("selectable", true) && it.optString("path") != from }) { target ->
+                        val path = target.optString("path")
+                        val name = target.optString("name").ifBlank { path }
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !acting) { run(targets, "move", path) }
+                                .padding(vertical = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(folderIcon(name, path), null)
+                            Text(name)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { pendingMove = null }, enabled = !acting) { Text("Cancel") }
+            },
+        )
+    }
+
+    shownHeaders?.let { headers -> MessageHeadersDialog(headers) { shownHeaders = null } }
+}
+
+@Composable
+private fun FolderBadge(label: String) {
+    Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(8.dp)) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
+private fun CollapsedMessage(message: JSONObject, folderLabel: String?, onExpand: () -> Unit) {
+    val seen = message.optBoolean("seen")
+    val sender = message.senderDisplay()
+    Row(
+        Modifier.fillMaxWidth().clickable(onClickLabel = "Show message", onClick = onExpand).padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SenderAvatar(label = sender, selected = false, enabled = false, onClick = {})
+        Column(Modifier.weight(1f)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    sender,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = if (seen) FontWeight.Normal else FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                folderLabel?.let { FolderBadge(it) }
+            }
+            Text(
+                message.optString("preview"),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (message.optBoolean("flagged")) {
+            Icon(Icons.Default.Star, "Starred", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+        }
+        Text(
+            formatListDate(message.optString("date"), TimeFormat.use24Hour),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** An open message of a conversation. Loads its [detail] when that isn't there yet. */
+@Composable
+private fun ExpandedMessage(
+    api: JmailApi,
+    message: JSONObject,
+    detail: JSONObject?,
+    folderLabel: String?,
+    isJunk: Boolean,
+    enabled: Boolean,
+    scrollState: ScrollState,
+    onLoaded: (JSONObject) -> Unit,
+    onCollapse: () -> Unit,
+    onStar: () -> Unit,
+    onToggleSeen: () -> Unit,
+    onReply: (JSONObject) -> Unit,
+    onForward: (JSONObject) -> Unit,
+    onMove: () -> Unit,
+    onDelete: () -> Unit,
+    onShowHeaders: (JSONObject) -> Unit,
+) {
+    val folder = message.optString("folder")
+    val uid = message.optInt("uid")
+    var error by remember { mutableStateOf<String?>(null) }
+    var attempt by remember { mutableStateOf(0) }
+    var menuOpen by remember { mutableStateOf(false) }
+    val currentOnLoaded by rememberUpdatedState(onLoaded)
+    LaunchedEffect(attempt) {
+        if (detail != null) return@LaunchedEffect
+        error = null
+        runCatching { withContext(Dispatchers.IO) { api.message(folder, uid) } }
+            .onSuccess { currentOnLoaded(it) }
+            .onFailure { if (it is CancellationException) throw it else error = it.message ?: "The message could not be loaded." }
+    }
+    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            folderLabel?.let { FolderBadge(it) }
+            Spacer(Modifier.weight(1f))
+            val flagged = message.optBoolean("flagged")
+            IconButton(onClick = onStar, enabled = enabled) {
+                Icon(
+                    if (flagged) Icons.Default.Star else Icons.Default.StarBorder,
+                    if (flagged) "Unstar" else "Star",
+                    tint = if (flagged) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Box {
+                IconButton(onClick = { menuOpen = true }, enabled = enabled) {
+                    Icon(Icons.Default.MoreVert, "Message options")
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    @Composable
+                    fun Option(label: String, onClick: () -> Unit) {
+                        DropdownMenuItem(
+                            text = { Text(label) },
+                            onClick = {
+                                menuOpen = false
+                                onClick()
+                            },
+                        )
+                    }
+                    if (detail != null) {
+                        Option("Reply") { onReply(detail) }
+                        Option("Forward") { onForward(detail) }
+                    }
+                    Option(if (message.optBoolean("seen")) "Mark as unread" else "Mark as read", onToggleSeen)
+                    Option("Move to folder", onMove)
+                    Option("Delete", onDelete)
+                    if (detail != null) Option("Show headers") { onShowHeaders(detail) }
+                }
+            }
+            IconButton(onClick = onCollapse) { Icon(Icons.Default.ExpandLess, "Collapse message") }
+        }
+        if (detail != null) {
+            MessageContent(api, detail, folder, uid, isJunk, scrollState)
+        } else if (error != null) {
+            Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = { attempt++ }) { Text("Try again") }
+        } else {
+            Text("Loading message...", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 
@@ -3999,6 +4598,7 @@ private fun SettingsScreen(api: JmailApi, registerPush: () -> Unit, onThemeChang
     var status by remember { mutableStateOf<String?>(null) }
     var notificationBusy by remember { mutableStateOf(false) }
     var savingTimeFormat by remember { mutableStateOf(false) }
+    var savingGrouping by remember { mutableStateOf(false) }
     var pushStatus by remember { mutableStateOf<JSONObject?>(null) }
     var pushStatusError by remember { mutableStateOf<String?>(null) }
     var statusNonce by remember { mutableStateOf(0) }
@@ -4179,6 +4779,36 @@ private fun SettingsScreen(api: JmailApi, registerPush: () -> Unit, onThemeChang
                 }) { Text("Send test notification") }
             }
         }
+        SettingsCard(Icons.Default.Email, "Mail") {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Group messages into conversations")
+                    Text(
+                        "Replies are listed together with the message they answer. Also applies in the web app.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = MailSettings.groupConversations,
+                    enabled = !savingGrouping,
+                    onCheckedChange = { enabled ->
+                        savingGrouping = true
+                        MailSettings.groupConversations = enabled
+                        Thread {
+                            val result = runCatching { api.saveGroupConversations(enabled) }
+                            runOnMain {
+                                savingGrouping = false
+                                result.onFailure {
+                                    MailSettings.groupConversations = !enabled
+                                    status = "Couldn't save the conversation setting: ${it.message}"
+                                }
+                            }
+                        }.start()
+                    },
+                )
+            }
+        }
         SettingsCard(Icons.Default.DarkMode, "Appearance") {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -4272,6 +4902,30 @@ private fun JSONArray.objects(): List<JSONObject> =
 private fun JSONObject.messagePageItems(): JSONArray = optJSONArray("messages") ?: JSONArray()
 
 private fun JSONObject.messageUid(): Int? = optInt("uid").takeIf { it > 0 }
+
+/** The messages a list row stands for: its conversation's in the folder, oldest first, or just itself. */
+private fun JSONObject.rowUids(): List<Int> {
+    val uids = optJSONObject("thread")?.optJSONArray("uids") ?: return listOfNotNull(messageUid())
+    return List(uids.length()) { uids.optInt(it) }.filter { it > 0 }
+}
+
+/** How many messages a list row stands for, including related ones in other folders. */
+private fun JSONObject.threadCount(): Int = optJSONObject("thread")?.optInt("count", 1) ?: 1
+
+/** A copy of this list row standing for [thread]. */
+private fun JSONObject.withThread(thread: ThreadRow): JSONObject =
+    JSONObject(toString()).apply {
+        put("uid", thread.uids.last())
+        optJSONObject("thread")?.put("uids", JSONArray(thread.uids))?.put("count", thread.count)
+    }
+
+/** Everyone who wrote in the conversation a list row stands for. */
+private fun JSONObject.participantDisplay(): String =
+    participantNames(
+        optJSONObject("thread")?.optJSONArray("participants")?.objects().orEmpty()
+            .map { Participant(it.cleanString("name"), it.optString("address")) },
+        MailSettings.selfEmail,
+    )
 
 private fun JSONObject.senderDisplay(): String {
     val from = optJSONArray("from")?.optJSONObject(0)
@@ -4476,8 +5130,9 @@ private fun replyDraft(message: JSONObject, folder: String, uid: Int): ComposeDr
     val from = message.optJSONArray("from")?.optJSONObject(0)?.optString("address").orEmpty()
     val subject = prefixedSubject(message.optString("subject"), "Re:")
     val quoted = message.optString("text").ifBlank { stripHtml(message.optString("html")) }
+    val to = message.optJSONArray("to")?.objects().orEmpty().map { it.optString("address") }
     return ComposeDraft(
-        to = from,
+        to = replyRecipients(from, to, MailSettings.selfEmail),
         subject = subject,
         body = "\n\nOn ${message.optString("date")}, ${from.ifBlank { "the sender" }} wrote:\n> " +
             quoted.lines().joinToString("\n> "),
@@ -4512,3 +5167,6 @@ private fun isJunkFolder(path: String, folders: List<JSONObject>): Boolean {
     val leaf = path.substringAfterLast('/').substringAfterLast('.').lowercase()
     return leaf == "junk" || leaf == "spam"
 }
+
+private fun isDraftsFolder(path: String, folders: List<JSONObject>): Boolean =
+    folders.any { it.optString("path") == path && it.optString("role") == "drafts" }

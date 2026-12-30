@@ -1,5 +1,25 @@
 # jmailandroid Release Notes
 
+## Unreleased
+
+### New
+
+- Conversations: the message list shows one row per conversation, with who wrote and how many messages
+  it has. Opening one stacks its messages, including your own from Sent, with unread ones and the
+  newest expanded. Star, move, delete, reply to or forward any of them, or move, delete or report the
+  whole conversation.
+- A "Group messages into conversations" setting under Settings > Mail, on by default and shared with
+  the web app.
+
+### Changed
+
+- Replying to a message you sent addresses the people you sent it to instead of yourself.
+
+### Deployment Notes
+
+- Deploy the matching jmail server (commit `b129a80` or later) first. With an older server the list
+  keeps showing one row per message.
+
 ## 0.3.0
 
 ### New

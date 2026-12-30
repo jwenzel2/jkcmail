@@ -35,6 +35,9 @@ jmail deployment.
 - Use All, Unread, and Starred filters.
 - Search within the current folder.
 - Load the next page of messages when available.
+- Open a conversation; confirm unread messages and the newest are expanded and your Sent replies show.
+- Delete one message of a conversation, then a whole conversation; confirm messages in Sent stay.
+- Turn conversation grouping off and on in Settings; confirm the list and the web app follow.
 - Reply to a message.
 - Forward a message.
 - Compose and send a new message.

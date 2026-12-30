@@ -54,6 +54,10 @@ class JmailApi(private val session: SessionStore) {
     val use24HourTime: Boolean
         get() = session.use24HourTime
 
+    /** The conversation grouping preference as last fetched or saved. */
+    val groupConversations: Boolean
+        get() = session.groupConversations
+
     var notificationsEnabled: Boolean
         get() = session.notificationsEnabled
         set(value) {
@@ -103,12 +107,27 @@ class JmailApi(private val session: SessionStore) {
         messages("INBOX")
     fun messages(folder: String): JSONArray =
         arrayField(messagePage(folder, 1, 50), "messages")
-    /** [fresh] asks the server to skip its cached listing (an explicit refresh), so new mail shows at once. */
-    fun messagePage(folder: String, page: Int, pageSize: Int = 50, fresh: Boolean = false): JSONObject =
+    /**
+     * [fresh] asks the server to skip its cached listing (an explicit refresh), so new mail shows at once.
+     * [threads] lists one row per conversation; servers without grouping ignore it.
+     */
+    fun messagePage(
+        folder: String,
+        page: Int,
+        pageSize: Int = 50,
+        fresh: Boolean = false,
+        threads: Boolean = false,
+    ): JSONObject =
         request(
             "/api/mail/messages?folder=${encode(folder)}&page=$page&pageSize=$pageSize" +
-                if (fresh) "&refresh=1" else "",
+                (if (fresh) "&refresh=1" else "") +
+                if (threads) "&threads=1" else "",
         )
+
+    /** Every message of the conversation [uid] belongs to, oldest first, each with its own `folder`. */
+    fun conversation(folder: String, uid: Int): JSONArray =
+        arrayField(request("/api/mail/conversation?folder=${encode(folder)}&uid=$uid"), "messages")
+
     /**
      * The newest Subject, To and From matches (each message once) plus matching
      * contacts. Quick. `next` holds each field's cursor for [searchPage].
@@ -259,9 +278,22 @@ class JmailApi(private val session: SessionStore) {
         )
     fun prefs(): JSONObject = request("/api/prefs")
 
-    /** Fetches the account's clock preference and caches it. Anything but "24h" means 12-hour. */
-    fun loadUse24HourTime(): Boolean =
-        (prefs().optJSONObject("appearance")?.optString("timeFormat") == "24h").also { session.use24HourTime = it }
+    /** Fetches the account's preferences and caches [use24HourTime] and [groupConversations]. */
+    fun loadPrefs() {
+        val prefs = prefs()
+        // Anything but "24h" means 12-hour.
+        session.use24HourTime = prefs.optJSONObject("appearance")?.optString("timeFormat") == "24h"
+        session.groupConversations = prefs.optJSONObject("mailbox")?.optBoolean("conversations", true) ?: true
+    }
+
+    fun saveGroupConversations(value: Boolean) {
+        request(
+            "/api/prefs",
+            "PATCH",
+            JSONObject().put("mailbox", JSONObject().put("conversations", value)),
+        )
+        session.groupConversations = value
+    }
 
     fun saveUse24HourTime(value: Boolean) {
         request(

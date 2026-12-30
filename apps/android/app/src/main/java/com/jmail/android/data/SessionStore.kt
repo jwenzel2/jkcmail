@@ -75,6 +75,11 @@ class SessionStore(context: Context) {
         get() = prefs.getBoolean("use_24_hour_time", false)
         set(value) = prefs.edit().putBoolean("use_24_hour_time", value).apply()
 
+    /** Last known conversation grouping preference; the server's copy wins here too. */
+    var groupConversations: Boolean
+        get() = prefs.getBoolean("group_conversations", true)
+        set(value) = prefs.edit().putBoolean("group_conversations", value).apply()
+
     var notificationsEnabled: Boolean
         get() = prefs.getBoolean("notifications_enabled", true)
         set(value) = prefs.edit().putBoolean("notifications_enabled", value).apply()

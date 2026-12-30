@@ -12,6 +12,7 @@ login, mail, contacts, calendar, and push device registration.
   and proactive renewal.
 - Mail account add/edit/remove flow, folders, account/folder drawer, message list, message detail,
   search, pagination, quick filters, read/unread, star/unstar, spam, delete, move, and bulk actions.
+- Conversation grouping, shared with the web app and optional per user.
 - Compose, reply, and forward flows with basic client-side validation.
 - Attachment download/share through Android `FileProvider`.
 - Contacts list, search, detail view, create/edit, and multi-select delete.
