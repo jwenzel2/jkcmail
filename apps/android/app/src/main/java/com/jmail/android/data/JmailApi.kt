@@ -38,6 +38,9 @@ data class EventInput(
             .put("reminderMinutes", reminderMinutes ?: JSONObject.NULL)
 }
 
+/** Matches shown per search category before "Load more". */
+const val SEARCH_PAGE_SIZE = 20
+
 class JmailApi(private val session: SessionStore) {
     var onSessionExpired: ((String) -> Unit)? = null
 
@@ -46,6 +49,10 @@ class JmailApi(private val session: SessionStore) {
         set(value) {
             session.darkTheme = value
         }
+
+    /** The clock preference as last fetched or saved. */
+    val use24HourTime: Boolean
+        get() = session.use24HourTime
 
     var notificationsEnabled: Boolean
         get() = session.notificationsEnabled
@@ -102,18 +109,27 @@ class JmailApi(private val session: SessionStore) {
             "/api/mail/messages?folder=${encode(folder)}&page=$page&pageSize=$pageSize" +
                 if (fresh) "&refresh=1" else "",
         )
-    /** Subject, To and From matches (each message once) plus matching contacts. Quick. */
+    /**
+     * The newest Subject, To and From matches (each message once) plus matching
+     * contacts. Quick. `next` holds each field's cursor for [searchPage].
+     */
     fun searchHeaders(folder: String, query: String): JSONObject =
-        request("/api/mail/search/grouped?folder=${encode(folder)}&q=${encode(query)}&fields=subject,to,from")
+        request(
+            "/api/mail/search/grouped?folder=${encode(folder)}&q=${encode(query)}" +
+                "&fields=subject,to,from&limit=$SEARCH_PAGE_SIZE",
+        )
 
     /**
-     * Message-body matches. The mail server reads every message when it has no
-     * full-text index, so this gets a long time limit.
+     * More matches for one field, continuing from [cursor]. For the message
+     * body the server scans for a few seconds per call and may return fewer
+     * matches than [limit], or none, with a cursor to carry on from.
      */
-    fun searchBodies(folder: String, query: String): JSONObject =
+    fun searchPage(folder: String, query: String, field: String, limit: Int, cursor: String?): JSONObject =
         request(
-            "/api/mail/search/grouped?folder=${encode(folder)}&q=${encode(query)}&fields=body&contacts=0",
-            readTimeoutMs = 180_000,
+            "/api/mail/search/grouped?folder=${encode(folder)}&q=${encode(query)}" +
+                "&fields=$field&contacts=0&limit=$limit" +
+                if (cursor == null) "" else "&cursor=${encode(cursor)}",
+            readTimeoutMs = if (field == "body") 120_000 else 30_000,
         )
 
     fun searchMessages(folder: String, query: String): JSONArray =
@@ -242,6 +258,20 @@ class JmailApi(private val session: SessionStore) {
             JSONObject().put("action", "snooze").put("until", until.toString()),
         )
     fun prefs(): JSONObject = request("/api/prefs")
+
+    /** Fetches the account's clock preference and caches it. Anything but "24h" means 12-hour. */
+    fun loadUse24HourTime(): Boolean =
+        (prefs().optJSONObject("appearance")?.optString("timeFormat") == "24h").also { session.use24HourTime = it }
+
+    fun saveUse24HourTime(value: Boolean) {
+        request(
+            "/api/prefs",
+            "PATCH",
+            JSONObject().put("appearance", JSONObject().put("timeFormat", if (value) "24h" else "12h")),
+        )
+        session.use24HourTime = value
+    }
+
     fun deleteEvent(id: String): JSONObject =
         request("/api/calendar/events/${encode(requireNotBlank(id, "Event is missing its ID."))}", "DELETE")
 

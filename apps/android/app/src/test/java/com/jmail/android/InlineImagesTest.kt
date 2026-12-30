@@ -1,5 +1,8 @@
 package com.jmail.android
 
+import com.jmail.android.ui.hasImages
+import com.jmail.android.ui.wrapEmailHtml
+import org.junit.Assert.assertFalse
 import com.jmail.android.ui.InlinePart
 import com.jmail.android.ui.embedInlineImages
 import com.jmail.android.ui.referencedCids
@@ -30,5 +33,25 @@ class InlineImagesTest {
         val html = """<img src="cid:a">"""
         val out = embedInlineImages(html, listOf(InlinePart("2", "a", "image/gif"))) { error("offline") }
         assertEquals(html, out)
+    }
+
+    @Test
+    fun blocksEveryImageUntilShown() {
+        val html = """<img src="data:image/png;base64,AAAA">"""
+        assertTrue(wrapEmailHtml(html, showImages = false, linksEnabled = true).contains("img-src 'none';"))
+        assertTrue(wrapEmailHtml(html, showImages = true, linksEnabled = true).contains("img-src http: https: data:;"))
+    }
+
+    @Test
+    fun disabledLinksIgnoreTaps() {
+        assertTrue(wrapEmailHtml("", showImages = false, linksEnabled = false).contains("pointer-events: none"))
+        assertFalse(wrapEmailHtml("", showImages = false, linksEnabled = true).contains("pointer-events"))
+    }
+
+    @Test
+    fun detectsImages() {
+        assertTrue(hasImages("""<IMG src="cid:a">"""))
+        assertTrue(hasImages("""<td style="background:url(&quot;https://x/a.png&quot;)">"""))
+        assertFalse(hasImages("<p>imgs and curls</p>"))
     }
 }

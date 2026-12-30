@@ -70,6 +70,11 @@ class SessionStore(context: Context) {
         get() = prefs.getBoolean("dark_theme", false)
         set(value) = prefs.edit().putBoolean("dark_theme", value).apply()
 
+    /** Last known clock preference; the server's copy (shared with the web app) wins. */
+    var use24HourTime: Boolean
+        get() = prefs.getBoolean("use_24_hour_time", false)
+        set(value) = prefs.edit().putBoolean("use_24_hour_time", value).apply()
+
     var notificationsEnabled: Boolean
         get() = prefs.getBoolean("notifications_enabled", true)
         set(value) = prefs.edit().putBoolean("notifications_enabled", value).apply()

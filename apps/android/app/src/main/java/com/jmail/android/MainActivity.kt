@@ -147,6 +147,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
@@ -184,8 +185,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.jmail.android.data.EventInput
 import com.jmail.android.data.JmailApi
+import com.jmail.android.data.SEARCH_PAGE_SIZE
 import com.jmail.android.mail.authMethodLabel
 import com.jmail.android.mail.authSummary
+import com.jmail.android.mail.formatFullDate
+import com.jmail.android.mail.formatListDate
+import com.jmail.android.mail.timePattern
 import com.jmail.android.push.JmailMessagingService
 import com.jmail.android.push.MailEvents
 import com.jmail.android.reminders.REMINDER_MINUTES_OPTIONS
@@ -193,7 +198,9 @@ import com.jmail.android.reminders.ReminderCenter
 import com.jmail.android.reminders.ReminderScheduler
 import com.jmail.android.reminders.reminderLabel
 import com.jmail.android.ui.MessageHtmlBody
+import com.jmail.android.ui.TimeFormat
 import com.jmail.android.ui.embedInlineImages
+import com.jmail.android.ui.hasImages
 import com.jmail.android.ui.inlineParts
 import com.jmail.android.ui.referencedCids
 import com.jmail.android.data.OutgoingAttachment
@@ -201,6 +208,7 @@ import com.jmail.android.data.SessionStore
 import com.jmail.android.data.SessionStore.Companion.normalizeServerUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -551,6 +559,10 @@ private fun MainShell(
             destination = Destination.Mail
         }
     }
+    LaunchedEffect(Unit) {
+        TimeFormat.use24Hour = api.use24HourTime
+        runCatching { withContext(Dispatchers.IO) { api.loadUse24HourTime() } }.onSuccess { TimeFormat.use24Hour = it }
+    }
     ReminderCenter(api, openRequested = openReminders, onOpenHandled = onOpenRemindersHandled)
     composeDraft?.let {
         ComposeScreen(api, it) { composeDraft = null }
@@ -613,8 +625,14 @@ private fun AccountScreen(
     var searchQuery by remember { mutableStateOf("") }
     var searchGroupOf by remember { mutableStateOf(mapOf<Int, String>()) }
     var searchContacts by remember { mutableStateOf(listOf<JSONObject>()) }
-    var searchingBodies by remember { mutableStateOf(false) }
-    var bodySearchError by remember { mutableStateOf<String?>(null) }
+    // Per search group: the cursor for its next page (absent at the end), and
+    // whether a page is loading or failed to.
+    var searchNext by remember { mutableStateOf(mapOf<String, String>()) }
+    var searchLoading by remember { mutableStateOf(setOf<String>()) }
+    var searchErrors by remember { mutableStateOf(mapOf<String, String>()) }
+    // Counts searches, so a page that arrives after a newer search is dropped.
+    var searchRun by remember { mutableStateOf(0) }
+    val searchScope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     var mailFilter by remember { mutableStateOf(MailFilter.All) }
     var selectingMessages by remember { mutableStateOf(false) }
@@ -665,15 +683,71 @@ private fun AccountScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 if (skipInitialResume) skipInitialResume = false
-                else refreshNonce++
+                // Search results stay put; pull down to run the search again.
+                else if (searchQuery.isBlank()) refreshNonce++
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+    /** Adds the matches [result] holds for [group] and returns how many were new. */
+    fun addSearchMatches(group: String, result: JSONObject): Int {
+        val groupOf = searchGroupOf.toMutableMap()
+        val added = result.optJSONArray(group)?.objects().orEmpty().filter { message ->
+            val uid = message.messageUid()
+            uid != null && groupOf.putIfAbsent(uid, group) == null
+        }
+        searchGroupOf = groupOf
+        messages.addAll(added)
+        val next = result.optJSONObject("next")?.cleanString(group)
+        searchNext = if (next == null) searchNext - group else searchNext + (group to next)
+        return added.size
+    }
+    /** Loads up to [SEARCH_PAGE_SIZE] more matches of [group], showing them as they come in. */
+    suspend fun loadSearchGroup(group: String) {
+        if (group in searchLoading) return
+        val run = searchRun
+        val query = searchQuery.trim()
+        val searchedFolder = folder
+        searchLoading = searchLoading + group
+        searchErrors = searchErrors - group
+        try {
+            var wanted = SEARCH_PAGE_SIZE
+            do {
+                val cursor = searchNext[group]
+                val result = withContext(Dispatchers.IO) { api.searchPage(searchedFolder, query, group, wanted, cursor) }
+                if (run != searchRun) return
+                wanted -= addSearchMatches(group, result)
+            } while (wanted > 0 && searchNext[group] != null)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (run == searchRun) searchErrors = searchErrors + (group to (failure.message ?: "The search failed."))
+        } finally {
+            if (run == searchRun) searchLoading = searchLoading - group
+        }
+    }
+    /** Takes messages that left the folder off the list. */
+    fun removeMessages(uids: Set<Int>) {
+        // Header cursors count matches, and these no longer match.
+        searchNext = searchNext.mapValues { (group, cursor) ->
+            val position = cursor.toIntOrNull()
+            if (group == "body" || position == null) {
+                cursor
+            } else {
+                maxOf(0, position - uids.count { searchGroupOf[it] == group }).toString()
+            }
+        }
+        searchGroupOf = searchGroupOf - uids
+        messages.removeAll { it.messageUid() in uids }
+    }
     LaunchedEffect(Unit, folder, refreshNonce, activeSearch) {
         loading = true
         error = null
+        searchRun++
+        searchNext = emptyMap()
+        searchLoading = emptySet()
+        searchErrors = emptyMap()
         runCatching { withContext(Dispatchers.IO) { api.accounts() } }.onSuccess { accounts.replace(it) }.onFailure { error = it.message }
         runCatching { withContext(Dispatchers.IO) { api.folders() } }.onSuccess { folders.replace(it) }
         if (activeSearch.isBlank()) {
@@ -689,58 +763,20 @@ private fun AccountScreen(
             }.onFailure { error = it.message }
         } else {
             // Subject, To and From come back quickly and show first; the body
-            // search can take much longer, so its matches are merged in after.
-            searchingBodies = false
-            bodySearchError = null
+            // search takes longer, so its matches are added as they are found.
             var headersLoaded = false
             runCatching { withContext(Dispatchers.IO) { api.searchHeaders(folder, activeSearch) } }
                 .onSuccess { result ->
-                    val found = mutableListOf<JSONObject>()
-                    val groupOf = mutableMapOf<Int, String>()
-                    SEARCH_GROUPS.forEach { (key, _) ->
-                        result.optJSONArray(key)?.objects()?.forEach { message ->
-                            val uid = message.messageUid() ?: return@forEach
-                            if (uid !in groupOf) {
-                                groupOf[uid] = key
-                                found += message
-                            }
-                        }
-                    }
-                    searchGroupOf = groupOf
-                    searchContacts = result.optJSONArray("contacts")?.objects().orEmpty()
                     messages.clear()
-                    messages.addAll(found)
+                    searchGroupOf = emptyMap()
+                    listOf("subject", "to", "from").forEach { addSearchMatches(it, result) }
+                    searchContacts = result.optJSONArray("contacts")?.objects().orEmpty()
                     currentPage = 1
                     hasMoreMessages = false
                     headersLoaded = true
                 }.onFailure { if (it is CancellationException) throw it else error = it.message }
             loading = false
-            if (headersLoaded) {
-                searchingBodies = true
-                try {
-                    val result = withContext(Dispatchers.IO) { api.searchBodies(folder, activeSearch) }
-                    val bodyMatches = result.optJSONArray("body")?.objects().orEmpty()
-                    val groupOf = searchGroupOf.toMutableMap()
-                    bodyMatches.forEach { message ->
-                        val uid = message.messageUid() ?: return@forEach
-                        when (groupOf[uid]) {
-                            null -> {
-                                groupOf[uid] = "body"
-                                messages.add(message)
-                            }
-                            // Body outranks To and From.
-                            "to", "from" -> groupOf[uid] = "body"
-                        }
-                    }
-                    searchGroupOf = groupOf
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    bodySearchError = failure.message ?: "Message contents search failed."
-                } finally {
-                    searchingBodies = false
-                }
-            }
+            if (headersLoaded) loadSearchGroup("body")
         }
         loading = false
     }
@@ -782,10 +818,10 @@ private fun AccountScreen(
             runCatching { api.action(folder, uid, action) }
                 .onSuccess {
                     runOnMain {
-                        if (removeFromList) messages.removeAll { it.messageUid() == uid }
+                        if (removeFromList) removeMessages(setOf(uid))
                         patch?.let { replaceMessage(uid, it) }
                         messageActionUids = messageActionUids - uid
-                        refreshNonce++
+                        if (searchQuery.isBlank()) refreshNonce++
                     }
                 }
                 .onFailure {
@@ -814,7 +850,7 @@ private fun AccountScreen(
                 .onSuccess { result ->
                     runOnMain {
                         onResult?.invoke(result)
-                        if (removeFromList) messages.removeAll { it.messageUid() in uidSet }
+                        if (removeFromList) removeMessages(uidSet)
                         patch?.let {
                             uids.forEach { uid -> replaceMessage(uid, patch) }
                         }
@@ -823,7 +859,7 @@ private fun AccountScreen(
                         selectingMessages = false
                         movingSelected = false
                         confirmingBulkDelete = false
-                        refreshNonce++
+                        if (searchQuery.isBlank()) refreshNonce++
                     }
                 }
                 .onFailure {
@@ -897,7 +933,7 @@ private fun AccountScreen(
                 compose(draft)
             },
             afterAction = {
-                messages.removeAll { message -> message.messageUid() == selectedUid }
+                removeMessages(setOf(selectedUid))
                 selected = null
             },
             afterPatch = { patch ->
@@ -996,7 +1032,7 @@ private fun AccountScreen(
                     Text(
                         when {
                             messages.isEmpty() && activeSearch.isBlank() -> "No messages"
-                            messages.isEmpty() && searchingBodies -> "No subject, To or From matches yet"
+                            messages.isEmpty() && "body" in searchLoading -> "No subject, To or From matches yet"
                             messages.isEmpty() && searchContacts.isNotEmpty() -> "No messages match \"$activeSearch\""
                             messages.isEmpty() -> "No messages or contacts match \"$activeSearch\""
                             else -> "No ${mailFilter.label.lowercase()} messages"
@@ -1101,18 +1137,56 @@ private fun AccountScreen(
                     }
                 }
             }
+            fun contactMatches() {
+                if (activeSearch.isNotBlank() && !loading && searchContacts.isNotEmpty()) {
+                    item { SearchSectionHeader("Contacts", searchContacts.size) }
+                    items(searchContacts) { contact ->
+                        val address = contact.optString("email")
+                        val name = contact.optString("displayName").ifBlank { address }
+                        Surface(
+                            onClick = { compose(ComposeDraft(to = address)) },
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                SenderAvatar(label = name, selected = false, enabled = true, onClick = { compose(ComposeDraft(to = address)) })
+                                Column(Modifier.weight(1f)) {
+                                    Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (address != name) {
+                                        Text(
+                                            address,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                Icon(Icons.Default.Edit, "Write to $name", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
             // A search shows its matches grouped by the field that matched.
-            val sections: List<Pair<String?, List<JSONObject>>> =
+            val sections: List<Triple<String?, String, List<JSONObject>>> =
                 if (activeSearch.isBlank()) {
-                    listOf(null to visibleMessages)
+                    listOf(Triple(null, "", visibleMessages))
                 } else {
                     SEARCH_GROUPS.map { (key, label) ->
-                        label to visibleMessages.filter { searchGroupOf[it.messageUid()] == key }
-                    }.filter { it.second.isNotEmpty() }
+                        Triple(key, label, visibleMessages.filter { searchGroupOf[it.messageUid()] == key })
+                    }.filter { (key, _, matches) ->
+                        matches.isNotEmpty() || key in searchNext || key in searchLoading || key in searchErrors
+                    }
                 }
-            sections.forEach { (sectionLabel, sectionMessages) ->
-            if (sectionLabel != null) {
-                item { SearchSectionHeader(sectionLabel, sectionMessages.size) }
+            sections.forEach { (group, sectionLabel, sectionMessages) ->
+            if (group == "body") contactMatches()
+            if (group != null) {
+                item { SearchSectionHeader(sectionLabel, sectionMessages.size, more = group in searchNext) }
             }
             items(sectionMessages) { message ->
                 val seen = message.optBoolean("seen")
@@ -1180,7 +1254,7 @@ private fun AccountScreen(
                                     )
                                 }
                                 Text(
-                                    formatMessageDate(message.optString("date")),
+                                    formatListDate(message.optString("date"), TimeFormat.use24Hour),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (seen) {
                                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -1235,59 +1309,18 @@ private fun AccountScreen(
                     }
                 }
             }
-            }
-            if (activeSearch.isNotBlank() && searchingBodies) {
+            if (group != null) {
                 item {
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Text(
-                            "Searching message contents…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    SearchSectionFooter(
+                        searching = group in searchLoading,
+                        error = searchErrors[group],
+                        more = group in searchNext,
+                        onLoadMore = { searchScope.launch { loadSearchGroup(group) } },
+                    )
                 }
             }
-            if (activeSearch.isNotBlank() && !searchingBodies) {
-                bodySearchError?.let { item { Text("Message contents: $it", color = MaterialTheme.colorScheme.error) } }
             }
-            if (activeSearch.isNotBlank() && !loading && searchContacts.isNotEmpty()) {
-                item { SearchSectionHeader("Contacts", searchContacts.size) }
-                items(searchContacts) { contact ->
-                    val address = contact.optString("email")
-                    val name = contact.optString("displayName").ifBlank { address }
-                    Surface(
-                        onClick = { compose(ComposeDraft(to = address)) },
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            SenderAvatar(label = name, selected = false, enabled = true, onClick = { compose(ComposeDraft(to = address)) })
-                            Column(Modifier.weight(1f)) {
-                                Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (address != name) {
-                                    Text(
-                                        address,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            Icon(Icons.Default.Edit, "Write to $name", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
-            }
+            if (sections.none { it.first == "body" }) contactMatches()
             if (hasMoreMessages && activeSearch.isBlank()) {
                 item {
                     Button(
@@ -1344,20 +1377,45 @@ private fun AccountScreen(
 /** Search result groups, in display order: response key to heading. */
 private val SEARCH_GROUPS = listOf(
     "subject" to "Subject",
-    "body" to "Message contents",
     "to" to "To",
     "from" to "From",
+    // Slow, so it runs after the others and shows below them and the contacts.
+    "body" to "Message contents",
 )
 
 @Composable
-private fun SearchSectionHeader(label: String, count: Int) {
+private fun SearchSectionHeader(label: String, count: Int, more: Boolean = false) {
     Text(
-        "$label ($count)",
+        "$label ($count${if (more) "+" else ""})",
         style = MaterialTheme.typography.titleSmall,
         fontWeight = FontWeight.Bold,
         color = MaterialTheme.colorScheme.primary,
         modifier = Modifier.padding(top = 8.dp, start = 4.dp),
     )
+}
+
+/** The end of a search group: its progress, its error, or a link for more matches. */
+@Composable
+private fun SearchSectionFooter(searching: Boolean, error: String?, more: Boolean, onLoadMore: () -> Unit) {
+    if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
+    if (searching) {
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            Text(
+                "Searching…",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    } else if (error != null || more) {
+        TextButton(onClick = onLoadMore) {
+            Text(if (error != null) "Try again" else "Load more")
+        }
+    }
 }
 
 @Composable
@@ -1897,14 +1955,15 @@ private fun MessageDetailScreen(
     afterPatch: (JSONObject.() -> Unit) -> Unit,
 ) {
     var detail by remember { mutableStateOf<JSONObject?>(null) }
-    var bodyHtml by remember { mutableStateOf<String?>(null) }
+    // The HTML being shown and whether it was prepared with its images.
+    var body by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var moving by remember { mutableStateOf(false) }
     var confirmingDelete by remember { mutableStateOf(false) }
     var acting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var attachmentStatus by remember { mutableStateOf<String?>(null) }
     var downloadingPartId by remember { mutableStateOf<String?>(null) }
-    var showRemoteImages by remember { mutableStateOf(false) }
+    var showImages by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var showingHeaders by remember { mutableStateOf(false) }
     var showingAuth by remember { mutableStateOf(false) }
@@ -1987,11 +2046,11 @@ private fun MessageDetailScreen(
 
     LaunchedEffect(uid, folder) {
         detail = null
-        bodyHtml = null
+        body = null
         error = null
         attachmentStatus = null
         downloadingPartId = null
-        showRemoteImages = false
+        showImages = false
         moving = false
         confirmingDelete = false
         runCatching { withContext(Dispatchers.IO) { api.message(folder, uid) } }
@@ -1999,19 +2058,23 @@ private fun MessageDetailScreen(
                 detail = message
                 // Opening marks the message read on the server; show it read in the list too.
                 if (!summary.optBoolean("seen") && message.optBoolean("seen")) afterPatch { put("seen", true) }
-                val html = message.cleanString("html")
-                if (html != null) {
-                    // Inline (cid:) images are message parts; embed them before rendering.
-                    bodyHtml = withContext(Dispatchers.IO) {
-                        runCatching {
-                            embedInlineImages(html, inlineParts(message.optJSONArray("attachments"))) { partId ->
-                                api.downloadAttachment(folder, uid, partId)
-                            }
-                        }.getOrDefault(html)
-                    }
-                }
             }
             .onFailure { error = it.message }
+    }
+
+    val loadedHtml = detail?.cleanString("html")
+    LaunchedEffect(loadedHtml, showImages) {
+        val html = loadedHtml ?: return@LaunchedEffect
+        // Embedded (cid:) images are message parts. Like remote ones, they are
+        // only fetched and shown once the user asks for images.
+        val rendered = if (!showImages) html else withContext(Dispatchers.IO) {
+            runCatching {
+                embedInlineImages(html, inlineParts(detail?.optJSONArray("attachments"))) { partId ->
+                    api.downloadAttachment(folder, uid, partId)
+                }
+            }.getOrDefault(html)
+        }
+        body = rendered to showImages
     }
 
     val message = detail
@@ -2127,8 +2190,9 @@ private fun MessageDetailScreen(
     ) { padding ->
         // A plain scrolling Column, not a LazyColumn: the HTML body's WebView is
         // sized to its full content height, which a lazy list can't measure.
+        val scrollState = rememberScrollState()
         Column(
-            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
+            Modifier.fillMaxSize().padding(padding).verticalScroll(scrollState).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -2188,12 +2252,12 @@ private fun MessageDetailScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    Text(
+                        formatFullDate(message.optString("date"), TimeFormat.use24Hour),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                Text(
-                    formatMessageDate(message.optString("date")),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
             HorizontalDivider()
             attachmentStatus?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
@@ -2283,26 +2347,40 @@ private fun MessageDetailScreen(
             }
             val text = message.optString("text")
             if (html != null) {
-                if (!showRemoteImages) {
+                if (isJunk) {
+                    Text(
+                        "This message is in Junk, so its links are turned off.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                val rendered = body
+                if (rendered?.second != true && hasImages(html)) {
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            "Remote images are blocked.",
+                            "Images are hidden.",
                             modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        TextButton(onClick = { showRemoteImages = true }) { Text("Show images") }
+                        TextButton(onClick = { showImages = true }, enabled = !showImages) {
+                            Text(if (showImages) "Loading images..." else "Show images")
+                        }
                     }
                 }
-                val rendered = bodyHtml
                 if (rendered == null) {
                     Text("Loading message body...", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    MessageHtmlBody(html = rendered, showRemoteImages = showRemoteImages) { url ->
+                    MessageHtmlBody(
+                        html = rendered.first,
+                        showImages = rendered.second,
+                        linksEnabled = !isJunk,
+                        scrollState = scrollState,
+                    ) { url ->
                         runCatching {
                             CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url))
                         }
@@ -3541,7 +3619,7 @@ private fun EventEditor(api: JmailApi, event: JSONObject? = null, initialDay: Lo
     var repeatMenuOpen by remember { mutableStateOf(false) }
     var reminderMenuOpen by remember { mutableStateOf(false) }
     val dateFmt = remember { DateTimeFormatter.ofPattern("EEE, MMM d, yyyy") }
-    val timeFmt = remember { DateTimeFormatter.ofPattern("h:mm a") }
+    val timeFmt = remember(TimeFormat.use24Hour) { DateTimeFormatter.ofPattern(timePattern(TimeFormat.use24Hour)) }
 
     // New events start with the user's preferred reminder (Settings in the web app).
     LaunchedEffect(eventId) {
@@ -3879,7 +3957,11 @@ private fun DatePickerModal(initial: LocalDate, onDismiss: () -> Unit, onConfirm
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TimePickerModal(initial: LocalTime, onDismiss: () -> Unit, onConfirm: (LocalTime) -> Unit) {
-    val state = rememberTimePickerState(initialHour = initial.hour, initialMinute = initial.minute)
+    val state = rememberTimePickerState(
+        initialHour = initial.hour,
+        initialMinute = initial.minute,
+        is24Hour = TimeFormat.use24Hour,
+    )
     AlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = { TextButton(onClick = { onConfirm(LocalTime.of(state.hour, state.minute)) }) { Text("OK") } },
@@ -3916,6 +3998,7 @@ private fun SettingsScreen(api: JmailApi, registerPush: () -> Unit, onThemeChang
     var profile by remember { mutableStateOf<JSONObject?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
     var notificationBusy by remember { mutableStateOf(false) }
+    var savingTimeFormat by remember { mutableStateOf(false) }
     var pushStatus by remember { mutableStateOf<JSONObject?>(null) }
     var pushStatusError by remember { mutableStateOf<String?>(null) }
     var statusNonce by remember { mutableStateOf(0) }
@@ -4115,6 +4198,34 @@ private fun SettingsScreen(api: JmailApi, registerPush: () -> Unit, onThemeChang
                     },
                 )
             }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("24-hour time")
+                    Text(
+                        "Off shows times like 3:05 PM. Also applies in the web app.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = TimeFormat.use24Hour,
+                    enabled = !savingTimeFormat,
+                    onCheckedChange = { enabled ->
+                        savingTimeFormat = true
+                        TimeFormat.use24Hour = enabled
+                        Thread {
+                            val result = runCatching { api.saveUse24HourTime(enabled) }
+                            runOnMain {
+                                savingTimeFormat = false
+                                result.onFailure {
+                                    TimeFormat.use24Hour = !enabled
+                                    status = "Couldn't save the time format: ${it.message}"
+                                }
+                            }
+                        }.start()
+                    },
+                )
+            }
         }
         status?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
         OutlinedButton(onClick = logout, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
@@ -4204,21 +4315,6 @@ private fun SenderAvatar(label: String, selected: Boolean, enabled: Boolean, onC
     }
 }
 
-private fun formatMessageDate(raw: String): String {
-    if (raw.isBlank()) return ""
-    val instant = runCatching { Instant.parse(raw) }.getOrNull()
-        ?: runCatching { java.time.OffsetDateTime.parse(raw).toInstant() }.getOrNull()
-        ?: runCatching { java.time.ZonedDateTime.parse(raw).toInstant() }.getOrNull()
-        ?: return raw
-    val dateTime = LocalDateTime.ofInstant(instant, ZoneId.systemDefault())
-    val today = LocalDate.now()
-    return when {
-        dateTime.toLocalDate() == today -> dateTime.format(DateTimeFormatter.ofPattern("HH:mm"))
-        dateTime.year == today.year -> dateTime.format(DateTimeFormatter.ofPattern("MMM d"))
-        else -> dateTime.format(DateTimeFormatter.ofPattern("MM/dd/yy"))
-    }
-}
-
 private fun folderDisplayName(path: String): String {
     val leaf = path.substringAfterLast('/').substringAfterLast('.')
     return when (leaf.uppercase()) {
@@ -4253,7 +4349,7 @@ private fun addressLine(label: String, addresses: JSONArray?): String {
     val values =
         List(addresses.length()) { index ->
             val address = addresses.optJSONObject(index)
-            val name = address?.optString("name").orEmpty()
+            val name = address?.cleanString("name").orEmpty()
             val email = address?.optString("address").orEmpty()
             if (name.isBlank()) email else "$name <$email>"
         }
@@ -4368,9 +4464,9 @@ private fun formatEventTime(event: JSONObject): String {
             }
         } else {
             val startZdt = Instant.parse(start).atZone(zone)
-            val formatter = DateTimeFormatter.ofPattern("EEE, MMM d · h:mm a")
+            val formatter = DateTimeFormatter.ofPattern("EEE, MMM d · ${timePattern(TimeFormat.use24Hour)}")
             val startText = startZdt.format(formatter)
-            val endText = Instant.parse(end).atZone(zone).format(DateTimeFormatter.ofPattern("h:mm a"))
+            val endText = Instant.parse(end).atZone(zone).format(DateTimeFormatter.ofPattern(timePattern(TimeFormat.use24Hour)))
             "$startText - $endText"
         }
     }.getOrDefault("Invalid event time")
