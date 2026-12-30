@@ -1,8 +1,10 @@
 .gradle/
 app/build/
+app/release/
 local.properties
 app/google-services.json
 keystore.properties
+keystore.properties.*
 *.jks
 *.keystore
 *.iml
