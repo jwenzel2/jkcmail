@@ -39,8 +39,8 @@ android {
         applicationId = "com.jkcmail.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.3.0"
+        versionCode = 6
+        versionName = "0.4.0"
         // Optional baked-in server for first launch. Leave unset for distributable builds so
         // users enter their own jmail server; set `jmail.defaultServerUrl` in a local
         // gradle.properties (or with -P) to pre-fill your own.
