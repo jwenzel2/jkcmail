@@ -33,20 +33,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.pgpainless.PGPainless
 
-/** The files in resources/pgp were made with OpenPGP.js as used by the web app ("web-") and GnuPG ("gnu-"). */
+/**
+ * The files in resources/pgp were made with OpenPGP.js as used by the web app ("web-") and GnuPG ("gnu-").
+ * Private keys are never among them: those are made anew for every run.
+ */
 class PgpCoreTest {
     private fun file(name: String): String = javaClass.getResource("/pgp/$name")!!.readText()
 
-    private fun info(name: String, own: Boolean = true, verified: Boolean = false): KeyInfo {
+    /** Someone else's key, from a file. */
+    private fun info(name: String): KeyInfo {
         val public = file("$name-public.asc")
-        val fingerprint = readKeys(public.toByteArray()).single().fingerprint
-        return describeKey(PgpKeyRecord(fingerprint, public, if (own) file("$name-private.asc") else null, verified, "import"))
+        return describeKey(PgpKeyRecord(readKeys(public.toByteArray()).single().fingerprint, public, null, false, "import"))
     }
 
-    private val passwords = mapOf("web@example.org" to WEB_PASSWORD, "gnu@example.org" to GNU_PASSWORD)
-    private val unlock: GetPrivateKeys = { keys ->
-        keys.map { unlockKey(it.record.privateKey!!, passwords[it.emails.first()] ?: PASSWORD)!! }
-    }
+    /** A new key of the user's own. */
+    private fun ownKey(email: String): KeyInfo =
+        generateKey("", email, PASSWORD, 0).let { describeKey(PgpKeyRecord(it.fingerprint, it.publicKey, it.privateKey, true, "generated")) }
+
+    private fun KeyInfo.withoutPrivate(): KeyInfo = describeKey(record.copy(privateKey = null))
+
+    private fun encrypted(to: KeyInfo): String =
+        message(protectBody(buildEntity("Secret", emptyList()), Security(encrypt = true), null, listOf(to)))
+
+    private val unlock: GetPrivateKeys = { keys -> keys.map { unlockKey(it.record.privateKey!!, PASSWORD)!! } }
 
     private fun open(source: String, keyring: List<KeyInfo>, keys: GetPrivateKeys = unlock): OpenedMessage? =
         runBlocking { openMessage(source.toByteArray(Charsets.ISO_8859_1), keyring, keys) }
@@ -71,33 +80,33 @@ class PgpCoreTest {
         assertEquals(listOf("Web User <web@example.org>"), web.userIds)
         assertEquals(listOf("web@example.org"), web.emails)
 
-        for (name in listOf("web-encrypted.eml", "web-hidden.eml", "web-signed.eml")) {
-            val opened = open(file(name), listOf(info("gnu"), web))!!
-            assertEquals(name, "Grüße", opened.text)
-            assertEquals(name, "<p>Grüße</p>", opened.html)
-            assertEquals(name, "nöte.txt", opened.attachments.single().filename)
-            assertEquals(name, "hello", String(opened.attachments.single().bytes))
-            assertEquals(name, name != "web-signed.eml", opened.encrypted)
-            if (name == "web-hidden.eml") {
-                assertTrue(opened.signature is SignatureInfo.None)
-            } else {
-                assertEquals(name, web.fingerprint, (opened.signature as SignatureInfo.Valid).key.fingerprint)
-            }
-        }
+        val opened = open(file("web-signed.eml"), listOf(info("gnu"), web))!!
+        assertEquals("Grüße", opened.text)
+        assertEquals("<p>Grüße</p>", opened.html)
+        assertEquals("nöte.txt", opened.attachments.single().filename)
+        assertEquals("hello", String(opened.attachments.single().bytes))
+        assertFalse(opened.encrypted)
+        assertEquals(web.fingerprint, (opened.signature as SignatureInfo.Valid).key.fingerprint)
+
         val clear = runBlocking { openInline(file("web-cleartext.txt"), listOf(web), unlock) }!!
         assertEquals("Hello\n- dashed\nend", clear.text!!.trimEnd().replace("\r\n", "\n"))
         assertTrue(clear.signature is SignatureInfo.Valid)
     }
 
     @Test
-    fun readsWhatGnuPgWrites() {
+    fun readsGnuPgKeys() {
         val gnu = info("gnu")
         assertTrue(gnu.canEncrypt)
         assertEquals("RSA 3072", gnu.algorithm)
-        val opened = runBlocking { openInline(file("gnu-encrypted.txt"), listOf(gnu), unlock) }!!
-        assertEquals("Hello from GnuPG\n", opened.text)
+    }
+
+    @Test
+    fun readsInlineMessages() {
+        val me = ownKey("me@example.org")
+        val body = protectBody("Hello", Security(encrypt = true), null, listOf(me)) as PgpBody.Encrypted
+        val opened = runBlocking { openInline(body.content, listOf(me), unlock) }!!
+        assertEquals("Hello", opened.text)
         assertTrue(opened.encrypted)
-        assertTrue(opened.signature is SignatureInfo.Valid)
     }
 
     @Test
@@ -109,27 +118,30 @@ class PgpCoreTest {
         val unknown = open(file("web-signed.eml"), listOf(info("gnu")))!!
         assertEquals("0x${web.fingerprint}", (unknown.signature as SignatureInfo.Unknown).search)
 
+        val me = ownKey("me@example.org")
+        assertEquals("Secret", open(encrypted(me), listOf(me))!!.text)
         // One changed character of the encrypted data must not go unnoticed.
-        val lines = file("web-encrypted.eml").split("\r\n").toMutableList()
+        val lines = encrypted(me).replace("\r\n", "\n").split("\n").toMutableList()
         val index = lines.indexOfLast { it.length > 50 }
         lines[index] = lines[index].let { (if (it[10] == 'A') 'B' else 'A').let { c -> it.replaceRange(10, 11, c.toString()) } }
-        assertThrows(PgpError::class.java) { open(lines.joinToString("\r\n"), listOf(web)) }
+        assertThrows(PgpError::class.java) { open(lines.joinToString("\r\n"), listOf(me)) }
     }
 
     @Test
     fun needsTheRightKey() {
-        assertThrows(PgpError::class.java) { open(file("web-encrypted.eml"), listOf(info("gnu"))) }
-        assertThrows(PgpError::class.java) { open(file("web-encrypted.eml"), listOf(info("web", own = false))) }
-        assertNull(open(file("web-encrypted.eml"), listOf(info("web"))) { null })
-        assertNull(unlockKey(file("web-private.asc"), "wrong"))
-        assertNull(unlockKey(file("gnu-private.asc"), "wrong"))
+        val me = ownKey("me@example.org")
+        val message = encrypted(me)
+        assertThrows(PgpError::class.java) { open(message, listOf(ownKey("other@example.org"))) }
+        assertThrows(PgpError::class.java) { open(message, listOf(me.withoutPrivate())) }
+        assertNull(open(message, listOf(me)) { null })
+        assertNull(unlockKey(me.record.privateKey!!, "wrong"))
     }
 
     @Test
     fun protectsMessages() {
-        val keyring = listOf(info("web"), info("gnu"))
-        val (web, gnu) = keyring
-        val key = runBlocking { unlock(listOf(web)) }!!.single()
+        val keyring = listOf(ownKey("me@example.org"), ownKey("friend@example.org"))
+        val (me, friend) = keyring
+        val key = runBlocking { unlock(listOf(me)) }!!.single()
         val entity = buildEntity("Grüße\nFrom me \n", emptyList())
 
         val signed = protectBody(entity, Security(sign = true), key, emptyList()) as PgpBody.Signed
@@ -139,15 +151,15 @@ class PgpCoreTest {
         assertTrue(open(message(signed), keyring)!!.signature is SignatureInfo.Valid)
 
         for (hidden in listOf(false, true)) {
-            val body = protectBody(entity, Security(sign = true, encrypt = true), key, listOf(web, gnu), hidden) as PgpBody.Encrypted
+            val body = protectBody(entity, Security(sign = true, encrypt = true), key, listOf(me, friend), hidden) as PgpBody.Encrypted
             assertTrue(body.content.startsWith("-----BEGIN PGP MESSAGE-----"))
             for (reader in keyring) {
                 val opened = open(message(body), keyring) { unlock(listOf(reader)) }!!
                 assertEquals("Grüße\nFrom me \n", opened.text)
-                assertEquals(web.fingerprint, (opened.signature as SignatureInfo.Valid).key.fingerprint)
+                assertEquals(me.fingerprint, (opened.signature as SignatureInfo.Valid).key.fingerprint)
             }
         }
-        val unsigned = protectBody(entity, Security(encrypt = true), null, listOf(gnu))
+        val unsigned = protectBody(entity, Security(encrypt = true), null, listOf(friend))
         assertTrue(open(message(unsigned), keyring)!!.signature is SignatureInfo.None)
         assertThrows(PgpError::class.java) { protectBody(entity, Security(sign = true), null, emptyList()) }
         assertThrows(PgpError::class.java) { protectBody(entity, Security(encrypt = true), null, emptyList()) }
@@ -174,14 +186,15 @@ class PgpCoreTest {
 
     @Test
     fun importsKeys() {
-        val both = file("web-public.asc") + "\n" + file("web-private.asc") + "\n" + file("gnu-public.asc")
-        val (web, gnu) = readKeys(both.toByteArray())
-        assertNotNull(web.privateKey)
-        assertNull(web.unprotected)
+        val me = ownKey("me@example.org").record
+        val both = me.publicKey + "\n" + me.privateKey + "\n" + file("gnu-public.asc")
+        val (own, gnu) = readKeys(both.toByteArray())
+        assertNotNull(own.privateKey)
+        assertNull(own.unprotected)
         assertNull(gnu.privateKey)
 
         // One without a password has to get one.
-        val open: UnlockedKey = unlockKey(web.privateKey!!, WEB_PASSWORD)!!
+        val open: UnlockedKey = unlockKey(own.privateKey!!, PASSWORD)!!
         val bare = PGPainless.asciiArmor(open.ring)
         val imported = readKeys(bare.toByteArray()).single()
         assertNull(imported.privateKey)
@@ -191,11 +204,12 @@ class PgpCoreTest {
 
     @Test
     fun choosesKeys() {
-        val web = info("web", own = false)
+        val web = info("web")
         val gnu = info("gnu")
+        val me = ownKey("me@example.org")
         assertEquals(web, keyFor("Web User <WEB@example.org>", listOf(gnu, web)))
         assertNull(keyFor("other@example.org", listOf(gnu, web)))
-        assertEquals(gnu, primaryKey(listOf(web, gnu), null))
+        assertEquals(me, primaryKey(listOf(web, me), null))
         assertNull(primaryKey(listOf(web), web.fingerprint))
         assertEquals(1, matchingKeys(web.record.publicKey, "web@example.org", "x").size)
         assertEquals(1, matchingKeys(web.record.publicKey, "0x${web.shortId}", "x").size)
@@ -206,8 +220,6 @@ class PgpCoreTest {
     }
 
     private companion object {
-        const val WEB_PASSWORD = "correct horse battery"
-        const val GNU_PASSWORD = "gnu password"
         const val PASSWORD = "some other password"
     }
 }
