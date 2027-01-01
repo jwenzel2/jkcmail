@@ -81,7 +81,11 @@ android {
         buildConfig = true
         compose = true
     }
-    packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
+    packaging {
+        resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        // Each Bouncy Castle jar carries its own copy.
+        resources.excludes += "/META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+    }
 }
 
 dependencies {
@@ -97,5 +101,8 @@ dependencies {
     implementation("androidx.browser:browser:1.9.0")
     implementation("com.google.firebase:firebase-messaging")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    // OpenPGP, and cleaning up the HTML of messages the server never sees decrypted.
+    implementation("org.pgpainless:pgpainless-core:1.7.8")
+    implementation("org.jsoup:jsoup:1.24.1")
     testImplementation("junit:junit:4.13.2")
 }

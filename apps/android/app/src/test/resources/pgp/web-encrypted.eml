@@ -1,0 +1,40 @@
+From: web@example.org
+To: web@example.org
+Subject: Hi
+MIME-Version: 1.0
+Content-Type: multipart/encrypted; protocol="application/pgp-encrypted"; boundary="outer"
+
+--outer
+Content-Type: application/pgp-encrypted
+
+Version: 1
+--outer
+Content-Type: application/octet-stream
+
+-----BEGIN PGP MESSAGE-----
+
+wV4DocmKAG3m33ESAQdA5tPwjlUxRWAYPfGGzbEMffvpYDVSrcOWaFA9opgx
+ojgwDW/nJXldZ2opb2XE/I6c1+ZGmEMI77YkRtbpVfah5osBFU9P+2OkXo3I
+opAiUscs0sJqARR+OGTfB5D59DUry2zF48MwagSUFhkSjUYnnibeF2slLcAq
+79Prn5spvRwxZaZr3eZYTqU/NxV34WsYkZd+/OgyiXqVB2kwIc9N+hyKKT9D
+tchsUHl6ya0I9S3E0HF+EufZ25v1XB04YdxXMU1t/4TbE5ZDN+WBohJhUJUT
+GYFHXaVEgICxKkt66MPmEw2S+MatNbyBDAlmaYIcNwaeFpWQMxOya/wvWPrN
+AmqPuW5BZ007+cLqFkvu21d8e8VOgF9WPkRavsFFrQ2oLGFQOFUBcuaU+HGQ
+5lYBNHVg992ColdyItRKbntHAk1i1I+KxtsjFYj7cvSln7EyHq5d68/bMMYk
+Yn+X40DVNxOtuY9e7FrXjx2AfuVlTMvFjPodLe1SyNMpb8qjfYOK1KSyR8cP
+SvgCPO9EBtLsOxpoVdGhNbKjItGutImTmvQ6gJtK40H+CEMhyJG8Nv+77o1B
+gYj5UgjN9c2O6OIyphCWJmsNAt7CqYugwgBMbJg4KNMYzIgbsjyqCrAqim7k
+cy16gCZ5LIVs+raBalm39BuwcvUZS+a9mDIEBtZG0Tyyx9eg5/LYNV7OpESJ
+IPohQciZfWbHESOfqHQZdNj2ZczowNY+PHeJi1hwniCpfbc9JZPMzKELZ91c
+7w7gQZL7SsZX2NATJxZNii7DkIgVahttl4MnmIYZ8brNpqH3/Bvwr7JlGm2R
+yHzFZM5DQsGLdqyAyiiey3mSKx+EuK5uZk+2IGzFtNtTdeyX0sSZ432QL4Of
+VsOOsU+X0oaKwU4/NYvewNluhLZb6d7/Fiy9SUq/jBXnfvsoWqLzn097K6xN
+ImcdpKdT99BU2Zj3mDOhSSCkTfmz8lUFewIXHG0r0w527kqilq8Vsr9+c4pw
+b5nPOg6qrf7SlgMSNbubfXEzbgSQuIwx5ZEqaTUna1Z9OWOcf3a1ZUt4YJrB
+Lzqkr7kFetD6TDKv7sShXrPTpumpTiA+UIjlFdSuKeCHHxENTujRq5V08NrD
+tOFnbmrHdsji8GZwKE0sl4JykrqhxK3r/WUbVXh6ebn0wpuGvzWeOBc7pqPJ
+rGKLzEDzBcNJ
+=oqxL
+-----END PGP MESSAGE-----
+
+--outer--

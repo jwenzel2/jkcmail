@@ -70,13 +70,27 @@ jmail deployment.
 ## Calendar
 
 - Open Calendar.
-- Switch between Agenda, Week, and Month.
-- Confirm Agenda is today-only.
-- Navigate Week and Month views with previous/today/next controls.
-- Create an event from each relevant view.
-- Edit an event.
-- Delete a test event.
+- Switch between Month, Week, Day, and Agenda; reopen the app and confirm the last view returns.
+- Swipe between months, weeks and days, and use the previous/next/today controls and the title.
+- Hold a day in Month; confirm the new event is on that day.
+- Hold an empty spot in Week and Day, and hold and drag; confirm the start and end times.
+- Create an all-day event of several days; confirm it is one bar in Month and Week.
+- Confirm Agenda lists upcoming events by day.
+- Tap an event, then edit it, share it, and delete it.
+- Delete one event of a repeating series, then one with all following.
+- Import and export an .ics file from the calendar menu.
 - Confirm server-side changes appear after refresh/reopen.
+
+## OpenPGP
+
+- Create a key under Settings > Encryption and save its backup; confirm the web app shows the key.
+- Import someone's public key from a file, and find one on a keyserver.
+- Send a signed, an encrypted, and a signed and encrypted message with an attachment; open each in the
+  web app and in another mail program.
+- Open an encrypted message; confirm a wrong password is rejected and the right one shows the message.
+- Reply to an encrypted message; confirm the reply is encrypted too.
+- Confirm an encrypted message can't be sent to someone without a key.
+- Sign out and in again; confirm the key's password is asked again.
 
 ## Settings And Theme
 

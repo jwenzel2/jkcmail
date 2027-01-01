@@ -80,6 +80,16 @@ class SessionStore(context: Context) {
         get() = prefs.getBoolean("group_conversations", true)
         set(value) = prefs.edit().putBoolean("group_conversations", value).apply()
 
+    /** Last known first day of the week (0 is Sunday); the server's copy wins here too. */
+    var weekStart: Int
+        get() = prefs.getInt("week_start", 0)
+        set(value) = prefs.edit().putInt("week_start", value).apply()
+
+    /** The calendar view last used on this phone. */
+    var calendarView: String?
+        get() = prefs.getString("calendar_view", null)
+        set(value) = prefs.edit().putString("calendar_view", value).apply()
+
     var notificationsEnabled: Boolean
         get() = prefs.getBoolean("notifications_enabled", true)
         set(value) = prefs.edit().putBoolean("notifications_enabled", value).apply()

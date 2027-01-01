@@ -11,10 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Base64
-import android.view.ViewGroup
-import android.webkit.WebResourceRequest
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -22,7 +19,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsClient
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -39,7 +35,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -65,7 +60,6 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AttachFile
@@ -74,8 +68,6 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Checklist
-import androidx.compose.material.icons.filled.ChevronLeft
-import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.DarkMode
@@ -93,29 +85,24 @@ import androidx.compose.material.icons.filled.MarkEmailUnread
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Report
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
-import androidx.compose.material.icons.filled.Today
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Card
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -134,14 +121,11 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.TimePicker
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.rememberDatePickerState
-import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -174,7 +158,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -183,18 +166,13 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.firebase.messaging.FirebaseMessaging
 import android.widget.Toast
-import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Error
-import androidx.compose.material.icons.filled.FileDownload
-import androidx.compose.material.icons.filled.FileUpload
-import androidx.compose.material.icons.filled.Repeat
-import androidx.compose.material.icons.filled.RepeatOn
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.jmail.android.data.EventInput
+import com.jmail.android.calendar.CalendarScreen
+import com.jmail.android.calendar.CalendarSettings
 import com.jmail.android.data.JmailApi
 import com.jmail.android.data.SEARCH_PAGE_SIZE
 import com.jmail.android.mail.Participant
@@ -205,14 +183,28 @@ import com.jmail.android.mail.formatFullDate
 import com.jmail.android.mail.formatListDate
 import com.jmail.android.mail.participantNames
 import com.jmail.android.mail.replyRecipients
-import com.jmail.android.mail.timePattern
 import com.jmail.android.mail.without
+import com.jmail.android.pgp.EncryptedPlaceholder
+import com.jmail.android.pgp.EncryptionNotice
+import com.jmail.android.pgp.MimeFile
+import com.jmail.android.pgp.OpenedMessage
+import com.jmail.android.pgp.Pgp
+import com.jmail.android.pgp.PgpBanner
+import com.jmail.android.pgp.PgpKind
+import com.jmail.android.pgp.PgpSettingsScreen
+import com.jmail.android.pgp.PgpUnlockHost
+import com.jmail.android.pgp.Security
+import com.jmail.android.pgp.SecurityToggles
+import com.jmail.android.pgp.UnlockCancelled
+import com.jmail.android.pgp.pgpKind
+import com.jmail.android.pgp.prepare
+import com.jmail.android.pgp.rememberPgpMessage
+import com.jmail.android.pgp.securityFor
+import com.jmail.android.pgp.securityForAnswer
 import com.jmail.android.push.JmailMessagingService
 import com.jmail.android.push.MailEvents
-import com.jmail.android.reminders.REMINDER_MINUTES_OPTIONS
 import com.jmail.android.reminders.ReminderCenter
 import com.jmail.android.reminders.ReminderScheduler
-import com.jmail.android.reminders.reminderLabel
 import com.jmail.android.ui.MessageHtmlBody
 import com.jmail.android.ui.MailSettings
 import com.jmail.android.ui.TimeFormat
@@ -233,15 +225,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.time.Instant
-import java.time.LocalDate
-import java.time.LocalDateTime
-import java.time.LocalTime
-import java.time.YearMonth
-import java.time.ZoneId
-import java.time.ZoneOffset
-import java.time.format.DateTimeFormatter
-import java.time.temporal.ChronoUnit
 import kotlin.math.absoluteValue
 import kotlin.math.roundToInt
 
@@ -436,6 +419,7 @@ private fun JmailApp(
             runOnMain {
                 error = message
                 loggedIn = false
+                Pgp.reset()
             }
         }
         onDispose { api.onSessionExpired = null }
@@ -485,6 +469,7 @@ private fun JmailApp(
             onOpenRemindersHandled = onOpenRemindersHandled,
         ) {
             session.clear()
+            Pgp.reset()
             loggedIn = false
         }
     }
@@ -552,7 +537,7 @@ private fun Onboarding(session: SessionStore, api: JmailApi, error: String?, log
     }
 }
 
-private fun runOnMain(block: () -> Unit) {
+internal fun runOnMain(block: () -> Unit) {
     android.os.Handler(android.os.Looper.getMainLooper()).post(block)
 }
 
@@ -574,9 +559,11 @@ private fun MainShell(
 ) {
     var destination by remember { mutableStateOf(Destination.Mail) }
     var composeDraft by remember { mutableStateOf<ComposeDraft?>(null) }
+    var managingKeys by remember { mutableStateOf(false) }
     LaunchedEffect(openMessage) {
         if (openMessage != null) {
             composeDraft = null
+            managingKeys = false
             destination = Destination.Mail
         }
     }
@@ -584,6 +571,7 @@ private fun MainShell(
         fun applyPrefs() {
             TimeFormat.use24Hour = api.use24HourTime
             MailSettings.groupConversations = api.groupConversations
+            CalendarSettings.weekStart = api.weekStart
         }
         applyPrefs()
         runCatching { withContext(Dispatchers.IO) { api.loadPrefs() } }.onSuccess { applyPrefs() }
@@ -593,14 +581,21 @@ private fun MainShell(
         runCatching { withContext(Dispatchers.IO) { api.me().optJSONObject("user")?.cleanString("email") } }
             .onSuccess { MailSettings.selfEmail = it.orEmpty() }
     }
+    LaunchedEffect(Unit) { Pgp.load(api) }
+    PgpUnlockHost()
     ReminderCenter(api, openRequested = openReminders, onOpenHandled = onOpenRemindersHandled)
     composeDraft?.let {
         ComposeScreen(api, it) { composeDraft = null }
         return
     }
+    if (managingKeys) {
+        PgpSettingsScreen(api) { managingKeys = false }
+        return
+    }
     Scaffold(
         topBar = {
-            if (destination != Destination.Mail) {
+            // Mail and the calendar have a bar of their own.
+            if (destination != Destination.Mail && destination != Destination.Calendar) {
                 TopAppBar(title = { Text(destination.label) })
             }
         },
@@ -622,7 +617,7 @@ private fun MainShell(
                 )
                 Destination.Calendar -> CalendarScreen(api)
                 Destination.Contacts -> ContactsScreen(api, compose = { composeDraft = it })
-                Destination.Settings -> SettingsScreen(api, registerPush, onThemeChanged, logout)
+                Destination.Settings -> SettingsScreen(api, registerPush, onThemeChanged, manageKeys = { managingKeys = true }, logout = logout)
             }
         }
     }
@@ -2065,6 +2060,7 @@ private fun MessageDetailScreen(
     afterPatch: (JSONObject.() -> Unit) -> Unit,
 ) {
     var detail by remember { mutableStateOf<JSONObject?>(null) }
+    var opened by remember(summary.optInt("uid"), folder) { mutableStateOf<OpenedMessage?>(null) }
     var moving by remember { mutableStateOf(false) }
     var confirmingDelete by remember { mutableStateOf(false) }
     var acting by remember { mutableStateOf(false) }
@@ -2245,8 +2241,8 @@ private fun MessageDetailScreen(
             message?.let { message ->
                 ReplyBar(
                     enabled = !acting,
-                    onReply = { compose(replyDraft(message, folder, uid)) },
-                    onForward = { compose(forwardDraft(message)) },
+                    onReply = { compose(replyDraft(message, folder, uid, opened)) },
+                    onForward = { compose(forwardDraft(message, opened)) },
                 )
             }
         },
@@ -2268,7 +2264,7 @@ private fun MessageDetailScreen(
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
             )
-            MessageContent(api, message, folder, uid, isJunk, scrollState) {
+            MessageContent(api, message, folder, uid, isJunk, scrollState, opened, { opened = it }) {
                 if (moving) {
                     Text("Move to", style = MaterialTheme.typography.titleMedium)
                     folders.filter { it.optBoolean("selectable", true) && it.optString("path") != folder }.forEach { target ->
@@ -2320,6 +2316,9 @@ private fun MessageContent(
     uid: Int,
     isJunk: Boolean,
     scrollState: ScrollState,
+    /** What an OpenPGP message turned out to say, once [onOpened] was told. */
+    opened: OpenedMessage?,
+    onOpened: (OpenedMessage) -> Unit,
     belowHeader: @Composable () -> Unit = {},
 ) {
     // The HTML being shown and whether it was prepared with its images.
@@ -2332,13 +2331,23 @@ private fun MessageContent(
     val context = LocalContext.current
     val auth = remember(message) { authSummary(message.optString("rawHeaders")) }
 
-    val loadedHtml = message.cleanString("html")
+    val pgp = rememberPgpMessage(api, message, folder, uid, opened, onOpened)
+    // Nothing of an encrypted message is worth showing before it is decrypted.
+    val waiting = opened == null && pgp.kind == PgpKind.Encrypted
+
+    val loadedHtml = when {
+        waiting -> null
+        opened != null -> opened.html
+        else -> message.cleanString("html")
+    }
     LaunchedEffect(loadedHtml, showImages) {
         val html = loadedHtml ?: return@LaunchedEffect
         // Embedded (cid:) images are message parts. Like remote ones, they are
         // only fetched and shown once the user asks for images.
         val rendered = if (!showImages) html else withContext(Dispatchers.IO) {
-            runCatching {
+            // A decrypted or verified message already has its own.
+            if (opened != null) html
+            else runCatching {
                 embedInlineImages(html, inlineParts(message.optJSONArray("attachments"))) { partId ->
                     api.downloadAttachment(folder, uid, partId)
                 }
@@ -2406,78 +2415,60 @@ private fun MessageContent(
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         attachmentStatus?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
         belowHeader()
-        val html = message.cleanString("html")
+        PgpBanner(api, message, pgp, opened)
+        if (waiting) {
+            EncryptedPlaceholder(api, pgp)
+            return@Column
+        }
+        val html = loadedHtml
         val embeddedCids = remember(html) { html?.let { referencedCids(it) } ?: emptySet() }
         // Inline images shown in the body aren't listed again as attachments.
-        val attachments = message.optJSONArray("attachments").let { array ->
-            array?.objects().orEmpty().filterNot { part ->
+        val attachments =
+            if (opened != null) emptyList()
+            else message.optJSONArray("attachments")?.objects().orEmpty().filterNot { part ->
                 val cid = part.cleanString("contentId")?.trim('<', '>')?.lowercase()
                 part.optBoolean("inline") && cid != null && cid in embeddedCids
             }
-        }
-        if (attachments.isNotEmpty()) {
+        val openedAttachments = opened?.attachments.orEmpty()
+        if (attachments.isNotEmpty() || openedAttachments.isNotEmpty()) {
             Text("Attachments", style = MaterialTheme.typography.titleMedium)
             attachments.forEach { attachment ->
                 val partId = attachment.cleanString("partId")
                 val filename = attachment.cleanString("filename") ?: "Attachment"
                 val contentType = attachment.optString("contentType").ifBlank { "application/octet-stream" }
-                val downloading = downloadingPartId == partId
-                val attachmentDownloadInFlight = downloadingPartId != null
-                Card(Modifier.fillMaxWidth()) {
-                    Row(
-                        Modifier.padding(12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Default.AttachFile, null, tint = MaterialTheme.colorScheme.primary)
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                filename,
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                "$contentType · ${formatBytes(attachment.optLong("size"))}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                AttachmentCard(
+                    filename,
+                    contentType,
+                    attachment.optLong("size"),
+                    enabled = partId != null && downloadingPartId == null,
+                    label = if (partId != null && downloadingPartId == partId) "Downloading..." else "Download",
+                ) {
+                    val attachmentPartId = partId ?: return@AttachmentCard
+                    downloadingPartId = attachmentPartId
+                    error = null
+                    attachmentStatus = "Downloading $filename..."
+                    Thread {
+                        val result = runCatching { api.downloadAttachment(folder, uid, attachmentPartId) }
+                        runOnMain {
+                            downloadingPartId = null
+                            result.mapCatching { bytes ->
+                                shareAttachment(context, filename, contentType, bytes)
+                                attachmentStatus = "Downloaded $filename (${formatBytes(bytes.size.toLong())})"
+                            }.onFailure {
+                                attachmentStatus = null
+                                error = it.message
+                            }
                         }
-                        TextButton(enabled = partId != null && !attachmentDownloadInFlight, onClick = {
-                            val attachmentPartId = partId ?: return@TextButton
-                            downloadingPartId = attachmentPartId
-                            error = null
-                            attachmentStatus = "Downloading $filename..."
-                            Thread {
-                                runCatching { api.downloadAttachment(folder, uid, attachmentPartId) }
-                                    .onSuccess { bytes ->
-                                        runOnMain {
-                                            runCatching {
-                                                shareAttachment(context, filename, contentType, bytes)
-                                            }.onSuccess {
-                                                downloadingPartId = null
-                                                attachmentStatus = "Downloaded $filename (${formatBytes(bytes.size.toLong())})"
-                                            }.onFailure {
-                                                downloadingPartId = null
-                                                error = it.message
-                                            }
-                                        }
-                                    }
-                                    .onFailure {
-                                        runOnMain {
-                                            downloadingPartId = null
-                                            error = it.message
-                                        }
-                                    }
-                            }.start()
-                        }) { Text(if (downloading) "Downloading..." else "Download") }
-                    }
+                    }.start()
+                }
+            }
+            openedAttachments.forEach { file ->
+                AttachmentCard(file.filename, file.contentType, file.bytes.size.toLong(), enabled = true, label = "Open") {
+                    runCatching { shareAttachment(context, file.filename, file.contentType, file.bytes) }.onFailure { error = it.message }
                 }
             }
         }
-        val text = message.optString("text")
+        val text = if (opened != null) opened.text.orEmpty() else message.optString("text")
         if (html != null) {
             if (isJunk) {
                 Text(
@@ -2557,6 +2548,37 @@ private fun MessageContent(
 }
 
 @Composable
+private fun AttachmentCard(
+    filename: String,
+    contentType: String,
+    size: Long,
+    enabled: Boolean,
+    label: String,
+    onClick: () -> Unit,
+) {
+    Card(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Default.AttachFile, null, tint = MaterialTheme.colorScheme.primary)
+            Column(Modifier.weight(1f)) {
+                Text(filename, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    "$contentType · ${formatBytes(size)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            TextButton(enabled = enabled, onClick = onClick) { Text(label) }
+        }
+    }
+}
+
+@Composable
 private fun ReplyBar(enabled: Boolean, onReply: () -> Unit, onForward: () -> Unit) {
     Surface(tonalElevation = 3.dp) {
         Row(
@@ -2608,6 +2630,7 @@ private fun ConversationScreen(
     // Decided when a message first appears, so marking it read doesn't fold it again.
     var expanded by remember { mutableStateOf(mapOf<String, Boolean>()) }
     var details by remember { mutableStateOf(mapOf<String, JSONObject>()) }
+    var opened by remember { mutableStateOf(mapOf<String, OpenedMessage>()) }
     var startKey by remember { mutableStateOf<String?>(null) }
     var startY by remember { mutableStateOf<Int?>(null) }
     var acting by remember { mutableStateOf(false) }
@@ -2721,7 +2744,7 @@ private fun ConversationScreen(
     }
 
     fun reply(message: JSONObject, detail: JSONObject) =
-        compose(replyDraft(detail, message.optString("folder"), message.optInt("uid")))
+        compose(replyDraft(detail, message.optString("folder"), message.optInt("uid"), opened[conversationKey(message)]))
 
     Scaffold(
         topBar = {
@@ -2768,7 +2791,7 @@ private fun ConversationScreen(
                 ReplyBar(
                     enabled = !acting,
                     onReply = { reply(newest, detail) },
-                    onForward = { compose(forwardDraft(detail)) },
+                    onForward = { compose(forwardDraft(detail, opened[conversationKey(newest)])) },
                 )
             }
         },
@@ -2819,6 +2842,8 @@ private fun ConversationScreen(
                                 api = api,
                                 message = message,
                                 detail = details[messageKey],
+                                opened = opened[messageKey],
+                                onOpened = { opened = opened + (messageKey to it) },
                                 folderLabel = folderLabel,
                                 isJunk = isJunkFolder(messageFolder, folders),
                                 enabled = !acting,
@@ -2836,7 +2861,7 @@ private fun ConversationScreen(
                                     run(listOf(message), if (seen) "markUnseen" else "markSeen") { put("seen", !seen) }
                                 },
                                 onReply = { reply(message, it) },
-                                onForward = { compose(forwardDraft(it)) },
+                                onForward = { compose(forwardDraft(it, opened[messageKey])) },
                                 onMove = { pendingMove = listOf(message) },
                                 onDelete = { pendingDelete = listOf(message) },
                                 onShowHeaders = { shownHeaders = it.optString("rawHeaders") },
@@ -2968,6 +2993,8 @@ private fun ExpandedMessage(
     api: JmailApi,
     message: JSONObject,
     detail: JSONObject?,
+    opened: OpenedMessage?,
+    onOpened: (OpenedMessage) -> Unit,
     folderLabel: String?,
     isJunk: Boolean,
     enabled: Boolean,
@@ -3035,7 +3062,7 @@ private fun ExpandedMessage(
             IconButton(onClick = onCollapse) { Icon(Icons.Default.ExpandLess, "Collapse message") }
         }
         if (detail != null) {
-            MessageContent(api, detail, folder, uid, isJunk, scrollState)
+            MessageContent(api, detail, folder, uid, isJunk, scrollState, opened, onOpened)
         } else if (error != null) {
             Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
             TextButton(onClick = { attempt++ }) { Text("Try again") }
@@ -3113,14 +3140,22 @@ private data class ComposeDraft(
     val body: String = "",
     val inReplyToUid: Int? = null,
     val inReplyToFolder: String? = null,
+    /** From a decrypted message. */
+    val attachments: List<MimeFile> = emptyList(),
+    /** Whether to sign and encrypt; null follows the user's default. */
+    val security: Security? = null,
 )
 
-private data class ComposeAttachment(
-    val uri: Uri,
+/** A file to send: chosen from the phone by [uri], or already at hand as [bytes]. */
+private class ComposeAttachment(
     val name: String,
     val size: Long,
     val mime: String,
-)
+    val uri: Uri? = null,
+    val bytes: ByteArray? = null,
+) {
+    constructor(file: MimeFile) : this(file.filename, file.bytes.size.toLong(), file.contentType, bytes = file.bytes)
+}
 
 private const val MAX_SEND_ATTACHMENTS = 10
 private const val MAX_SEND_ATTACHMENT_BYTES = 10L * 1024 * 1024
@@ -3140,7 +3175,7 @@ private fun queryAttachment(context: Context, uri: Uri): ComposeAttachment {
             }
         }
     }
-    return ComposeAttachment(uri, name, size, resolver.getType(uri) ?: "application/octet-stream")
+    return ComposeAttachment(name, size, resolver.getType(uri) ?: "application/octet-stream", uri)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -3155,7 +3190,16 @@ private fun ComposeScreen(api: JmailApi, draft: ComposeDraft, close: () -> Unit)
     var sending by remember(draft) { mutableStateOf(false) }
     var showCcBcc by remember(draft) { mutableStateOf(draft.cc.isNotBlank() || draft.bcc.isNotBlank()) }
     val context = LocalContext.current
-    val attachments = remember(draft) { mutableStateListOf<ComposeAttachment>() }
+    val scope = rememberCoroutineScope()
+    val attachments = remember(draft) {
+        mutableStateListOf<ComposeAttachment>().apply { draft.attachments.forEach { add(ComposeAttachment(it)) } }
+    }
+    var chosenSecurity by remember(draft) { mutableStateOf(draft.security) }
+    val security = Pgp.securityFor(chosenSecurity)
+    var menuOpen by remember { mutableStateOf(false) }
+    // The keys or the default may have changed in the web app.
+    LaunchedEffect(draft) { Pgp.load(api) }
+    fun noKey() = Toast.makeText(context, "Create or import a key in Settings > Encryption first.", Toast.LENGTH_LONG).show()
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         for (uri in uris) {
             if (attachments.size >= MAX_SEND_ATTACHMENTS) {
@@ -3197,40 +3241,61 @@ private fun ComposeScreen(api: JmailApi, draft: ComposeDraft, close: () -> Unit)
             status = "Enter a subject or message body."
             return
         }
+        val pendingAttachments = attachments.toList()
+        if (pendingAttachments.size > MAX_SEND_ATTACHMENTS || pendingAttachments.sumOf { it.size } > MAX_SEND_ATTACHMENTS_BYTES) {
+            status = "You can attach up to $MAX_SEND_ATTACHMENTS files and ${formatBytes(MAX_SEND_ATTACHMENTS_BYTES)}."
+            return
+        }
         sending = true
         status = "Sending..."
-        val pendingAttachments = attachments.toList()
-        Thread {
-            runCatching {
-                val outgoing = pendingAttachments.map { attachment ->
-                    val bytes = context.contentResolver.openInputStream(attachment.uri)?.use { it.readBytes() }
-                        ?: error("Couldn't read ${attachment.name}.")
-                    OutgoingAttachment(
-                        filename = attachment.name,
-                        contentType = attachment.mime,
-                        size = bytes.size.toLong(),
-                        contentBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
+        scope.launch {
+            val protection = try {
+                Pgp.prepare(api, chosenSecurity, recipientList(toText, ccText, bccText), hasBcc = bccText.isNotBlank())
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                sending = false
+                status = if (failure is UnlockCancelled) null else failure.message
+                return@launch
+            }
+            // A thread of its own, so that leaving the app doesn't stop it halfway.
+            Thread {
+                runCatching {
+                    val files = pendingAttachments.map { attachment ->
+                        val bytes = attachment.bytes
+                            ?: context.contentResolver.openInputStream(attachment.uri!!)?.use { it.readBytes() }
+                            ?: error("Couldn't read ${attachment.name}.")
+                        MimeFile(attachment.name, attachment.mime, bytes)
+                    }
+                    // Nothing readable goes along with a protected body.
+                    val pgp = protection?.apply(bodyText, files)
+                    api.send(
+                        to = toText,
+                        cc = ccText,
+                        bcc = bccText,
+                        subject = subjectText,
+                        text = if (pgp == null) bodyText else "",
+                        inReplyToUid = draft.inReplyToUid,
+                        inReplyToFolder = draft.inReplyToFolder,
+                        attachments = if (pgp != null) emptyList() else files.map {
+                            OutgoingAttachment(
+                                filename = it.filename,
+                                contentType = it.contentType,
+                                size = it.bytes.size.toLong(),
+                                contentBase64 = Base64.encodeToString(it.bytes, Base64.NO_WRAP),
+                            )
+                        },
+                        pgp = pgp,
                     )
                 }
-                api.send(
-                    to = toText,
-                    cc = ccText,
-                    bcc = bccText,
-                    subject = subjectText,
-                    text = bodyText,
-                    inReplyToUid = draft.inReplyToUid,
-                    inReplyToFolder = draft.inReplyToFolder,
-                    attachments = outgoing,
-                )
-            }
-                .onSuccess { runOnMain { close() } }
-                .onFailure {
-                    runOnMain {
-                        sending = false
-                        status = it.message
+                    .onSuccess { runOnMain { close() } }
+                    .onFailure {
+                        runOnMain {
+                            sending = false
+                            status = it.message
+                        }
                     }
-                }
-        }.start()
+            }.start()
+        }
     }
 
     Scaffold(
@@ -3243,11 +3308,29 @@ private fun ComposeScreen(api: JmailApi, draft: ComposeDraft, close: () -> Unit)
                     }
                 },
                 actions = {
+                    SecurityToggles(security, enabled = !sending, onUnavailable = ::noKey) { chosenSecurity = it }
                     IconButton(onClick = { pickFiles.launch(arrayOf("*/*")) }, enabled = !sending) {
                         Icon(Icons.Default.AttachFile, "Attach files")
                     }
                     IconButton(onClick = { submit() }, enabled = !sending) {
                         Icon(Icons.AutoMirrored.Filled.Send, "Send")
+                    }
+                    if (Pgp.supported) {
+                        Box {
+                            IconButton(onClick = { menuOpen = true }, enabled = !sending) { Icon(Icons.Default.MoreVert, "More options") }
+                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                DropdownMenuItem(text = { Text("Attach my public key") }, onClick = {
+                                    menuOpen = false
+                                    val key = Pgp.ownKey
+                                    if (key == null) {
+                                        noKey()
+                                    } else {
+                                        val file = MimeFile("OpenPGP_0x${key.shortId}.asc", "application/pgp-keys", key.record.publicKey.toByteArray())
+                                        if (attachments.none { it.name == file.filename }) attachments.add(ComposeAttachment(file))
+                                    }
+                                })
+                            }
+                        }
                     }
                 },
             )
@@ -3280,6 +3363,9 @@ private fun ComposeScreen(api: JmailApi, draft: ComposeDraft, close: () -> Unit)
                 OutlinedTextField(bcc, { bcc = it }, Modifier.fillMaxWidth(), enabled = !sending, singleLine = true, label = { Text("Bcc") })
             }
             OutlinedTextField(subject, { subject = it }, Modifier.fillMaxWidth(), enabled = !sending, singleLine = true, label = { Text("Subject") })
+            if (security.encrypt) {
+                EncryptionNotice(api, recipientList(to, cc, bcc)) { chosenSecurity = security.copy(encrypt = false) }
+            }
             attachments.forEach { attachment ->
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -3659,939 +3745,13 @@ private fun ContactEditor(api: JmailApi, contact: JSONObject? = null, close: () 
 }
 
 @Composable
-private fun CalendarScreen(api: JmailApi) {
-    val context = LocalContext.current
-    val rows = remember { mutableStateListOf<JSONObject>() }
-    var reloadNonce by remember { mutableStateOf(0) }
-    var notice by remember { mutableStateOf<String?>(null) }
-    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        notice = "Importing..."
-        Thread {
-            runCatching {
-                val content = context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
-                    ?: error("Could not read this file.")
-                api.importCalendar(content)
-            }
-                .onSuccess { result ->
-                    val imported = result.optInt("imported")
-                    ReminderScheduler.syncAsync(context)
-                    runOnMain {
-                        notice = "Imported $imported event${if (imported == 1) "" else "s"}."
-                        reloadNonce++
-                    }
-                }
-                .onFailure { runOnMain { notice = "Could not import this calendar file. ${it.message.orEmpty()}" } }
-        }.start()
-    }
-    fun exportAll() {
-        Thread {
-            runCatching { api.exportCalendar() }
-                .onSuccess { bytes -> runOnMain { shareAttachment(context, "jmail-calendar.ics", "text/calendar", bytes) } }
-                .onFailure { runOnMain { notice = it.message } }
-        }.start()
-    }
-    var adding by remember { mutableStateOf(false) }
-    var editing by remember { mutableStateOf<JSONObject?>(null) }
-    var mode by remember { mutableStateOf(CalendarMode.Month) }
-    var anchor by remember { mutableStateOf(LocalDate.now()) }
-    var loading by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(reloadNonce) {
-        loading = true
-        error = null
-        runCatching {
-            withContext(Dispatchers.IO) {
-                api.events(
-                    Instant.now().minus(30, ChronoUnit.DAYS).toString(),
-                    Instant.now().plus(365, ChronoUnit.DAYS).toString(),
-                )
-            }
-        }.onSuccess { rows.replace(it) }.onFailure { error = it.message }
-        loading = false
-    }
-    if (adding) {
-        EventEditor(api, initialDay = anchor, close = { adding = false }) {
-            adding = false
-            rows.add(it)
-            // A repeating event creates many occurrences; fetch them all.
-            if (it.cleanString("recurrence") != null) reloadNonce++
-        }
-        return
-    }
-    editing?.let { event ->
-        EventEditor(api, event = event, close = { editing = null }) { updated ->
-            editing = null
-            val index = rows.indexOfFirst { it.optString("id") == updated.optString("id") }
-            if (index >= 0) rows[index] = updated else rows.add(updated)
-            if (event.cleanString("recurrence") != null || updated.cleanString("recurrence") != null) reloadNonce++
-        }
-        return
-    }
-    val events = rows.sortedBy { it.optString("startsAt") }
-    Box(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            item {
-                CalendarHeader(
-                    mode = mode,
-                    anchor = anchor,
-                    enabled = !loading,
-                    onMode = {
-                        mode = it
-                        if (it == CalendarMode.Agenda) anchor = LocalDate.now()
-                    },
-                    onPrevious = { anchor = calendarShift(anchor, mode, -1) },
-                    onToday = { anchor = LocalDate.now() },
-                    onNext = { anchor = calendarShift(anchor, mode, 1) },
-                    onImport = { importLauncher.launch(arrayOf("text/calendar", "text/x-vcalendar", "application/octet-stream", "*/*")) },
-                    onExport = { exportAll() },
-                )
-            }
-            notice?.let { item { Text(it, color = MaterialTheme.colorScheme.primary) } }
-            error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
-            if (loading) {
-                item { Text("Loading calendar...") }
-            }
-            when (mode) {
-                CalendarMode.Agenda -> {
-                    val today = LocalDate.now()
-                    val upcoming = events.filter { (eventDate(it) ?: today) >= today }
-                    if (!loading && upcoming.isEmpty()) {
-                        item { Text("No upcoming events", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    } else {
-                        val grouped = upcoming.groupBy { eventDate(it) ?: today }.toSortedMap()
-                        grouped.forEach { (day, dayEvents) ->
-                            item { AgendaDayHeader(day) }
-                            dayEvents.forEach { event ->
-                                item { CalendarEventCard(event, api, rows, onEdit = { editing = it }) { error = it } }
-                            }
-                        }
-                    }
-                }
-                CalendarMode.Week -> weekDays(anchor).forEach { day ->
-                    item { DayColumn(day, eventsForDay(events, day), api, rows, onEdit = { editing = it }) { error = it } }
-                }
-                CalendarMode.Month -> item {
-                    MonthCalendarGrid(
-                        anchor = anchor,
-                        events = events,
-                        enabled = !loading,
-                        selectDay = { anchor = it; mode = CalendarMode.Agenda },
-                        onEdit = { editing = it },
-                    )
-                }
-            }
-            item { Box(Modifier.height(72.dp)) }
-        }
-        ExtendedFloatingActionButton(
-            onClick = { if (!loading) adding = true },
-            icon = { Icon(Icons.Default.Add, null) },
-            text = { Text("New event") },
-            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 24.dp, bottom = 40.dp),
-        )
-    }
-}
-
-private enum class CalendarMode { Agenda, Week, Month }
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun CalendarHeader(
-    mode: CalendarMode,
-    anchor: LocalDate,
-    enabled: Boolean,
-    onMode: (CalendarMode) -> Unit,
-    onPrevious: () -> Unit,
-    onToday: () -> Unit,
-    onNext: () -> Unit,
-    onImport: () -> Unit,
-    onExport: () -> Unit,
-) {
-    var menuOpen by remember { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                calendarTitle(anchor, mode),
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f),
-            )
-            if (mode != CalendarMode.Agenda) {
-                IconButton(onClick = onPrevious, enabled = enabled) {
-                    Icon(Icons.Default.ChevronLeft, "Previous")
-                }
-                IconButton(onClick = onNext, enabled = enabled) {
-                    Icon(Icons.Default.ChevronRight, "Next")
-                }
-            }
-            IconButton(onClick = onToday, enabled = enabled) {
-                Icon(Icons.Default.Today, "Jump to today")
-            }
-            Box {
-                IconButton(onClick = { menuOpen = true }, enabled = enabled) {
-                    Icon(Icons.Default.MoreVert, "Calendar options")
-                }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    DropdownMenuItem(
-                        text = { Text("Import .ics") },
-                        leadingIcon = { Icon(Icons.Default.FileUpload, null) },
-                        onClick = {
-                            menuOpen = false
-                            onImport()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Export calendar") },
-                        leadingIcon = { Icon(Icons.Default.FileDownload, null) },
-                        onClick = {
-                            menuOpen = false
-                            onExport()
-                        },
-                    )
-                }
-            }
-        }
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            CalendarMode.entries.forEachIndexed { index, entry ->
-                SegmentedButton(
-                    selected = mode == entry,
-                    onClick = { onMode(entry) },
-                    enabled = enabled,
-                    shape = SegmentedButtonDefaults.itemShape(index, CalendarMode.entries.size),
-                ) {
-                    Text(entry.name)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AgendaDayHeader(day: LocalDate) {
-    val isToday = day == LocalDate.now()
-    Row(
-        Modifier.padding(top = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            day.format(DateTimeFormatter.ofPattern("EEEE, MMM d")),
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            color = if (isToday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-        )
-        if (isToday) {
-            Text(
-                "Today",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        }
-    }
-}
-
-@Composable
-private fun DayColumn(
-    day: LocalDate,
-    events: List<JSONObject>,
+private fun SettingsScreen(
     api: JmailApi,
-    rows: MutableList<JSONObject>,
-    onEdit: (JSONObject) -> Unit,
-    onError: (String?) -> Unit,
+    registerPush: () -> Unit,
+    onThemeChanged: (Boolean) -> Unit,
+    manageKeys: () -> Unit,
+    logout: () -> Unit,
 ) {
-    val isToday = day == LocalDate.now()
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                day.format(DateTimeFormatter.ofPattern("EEEE, MMM d")),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = if (isToday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-            )
-            if (isToday) {
-                Text("Today", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-            }
-        }
-        if (events.isEmpty()) {
-            Text("No events", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        events.forEach { CalendarEventCard(it, api, rows, onEdit, onError) }
-    }
-}
-
-@Composable
-private fun MonthCalendarGrid(
-    anchor: LocalDate,
-    events: List<JSONObject>,
-    enabled: Boolean,
-    selectDay: (LocalDate) -> Unit,
-    onEdit: (JSONObject) -> Unit,
-) {
-    val month = YearMonth.from(anchor)
-    val today = LocalDate.now()
-    val outline = MaterialTheme.colorScheme.outlineVariant
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .border(1.dp, outline, RoundedCornerShape(16.dp)),
-    ) {
-        Row(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
-            listOf("M", "T", "W", "T", "F", "S", "S").forEach {
-                Text(
-                    text = it,
-                    modifier = Modifier.weight(1f),
-                    textAlign = TextAlign.Center,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.labelMedium,
-                )
-            }
-        }
-        HorizontalDivider(color = outline)
-        monthWeeks(anchor).forEachIndexed { weekIndex, week ->
-            if (weekIndex > 0) HorizontalDivider(color = outline)
-            Row(Modifier.fillMaxWidth().height(92.dp)) {
-                week.forEach { day ->
-                    val dayEvents = eventsForDay(events, day)
-                    val inMonth = YearMonth.from(day) == month
-                    Column(
-                        Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .background(
-                                if (inMonth) Color.Transparent
-                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                            )
-                            .clickable(enabled = enabled) { selectDay(day) }
-                            .padding(4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        if (day == today) {
-                            Box(
-                                Modifier.size(24.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    day.dayOfMonth.toString(),
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                        } else {
-                            Text(
-                                day.dayOfMonth.toString(),
-                                color = if (inMonth) {
-                                    MaterialTheme.colorScheme.onSurface
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                modifier = Modifier.padding(top = 2.dp),
-                            )
-                        }
-                        dayEvents.take(2).forEach { event ->
-                            Text(
-                                event.optString("title").ifBlank { "Untitled" },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .clickable(enabled = enabled) { onEdit(event) }
-                                    .background(MaterialTheme.colorScheme.primaryContainer)
-                                    .padding(horizontal = 4.dp, vertical = 1.dp),
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.labelSmall,
-                            )
-                        }
-                        if (dayEvents.size > 2) {
-                            Text(
-                                "+${dayEvents.size - 2} more",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CalendarEventCard(
-    event: JSONObject,
-    api: JmailApi,
-    rows: MutableList<JSONObject>,
-    onEdit: (JSONObject) -> Unit,
-    onError: (String?) -> Unit,
-) {
-    var confirmingDelete by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf(false) }
-    val eventId = event.cleanString("id")
-    val location = event.cleanString("location")
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Card(onClick = { if (!deleting) onEdit(event) }, modifier = Modifier.fillMaxWidth()) {
-            Row(Modifier.height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .width(4.dp)
-                        .fillMaxHeight()
-                        .background(MaterialTheme.colorScheme.primary),
-                )
-                Column(
-                    Modifier.weight(1f).padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        event.optString("title").ifBlank { "Untitled event" },
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Icon(
-                            Icons.Default.AccessTime,
-                            null,
-                            modifier = Modifier.size(15.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            formatEventTime(event),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (event.cleanString("recurrence") != null) {
-                            Icon(
-                                Icons.Default.Repeat,
-                                recurrenceLabel(event.optString("recurrence")),
-                                modifier = Modifier.size(14.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        if (!event.isNull("reminderMinutes") && event.has("reminderMinutes")) {
-                            Icon(
-                                Icons.Default.Notifications,
-                                reminderLabel(event.optInt("reminderMinutes")),
-                                modifier = Modifier.size(14.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    location?.let {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(
-                                Icons.Default.Place,
-                                null,
-                                modifier = Modifier.size(15.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                it,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-                IconButton(
-                    onClick = { confirmingDelete = true },
-                    enabled = !deleting && eventId != null,
-                    modifier = Modifier.padding(end = 4.dp),
-                ) {
-                    Icon(Icons.Default.Delete, "Delete event", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-        if (confirmingDelete) {
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Delete this event?", style = MaterialTheme.typography.titleMedium)
-                    Text("This removes the event from the server calendar.")
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { confirmingDelete = false }, enabled = !deleting) { Text("Cancel") }
-                        Button(
-                            enabled = !deleting,
-                            onClick = {
-                                val id = eventId ?: return@Button
-                                deleting = true
-                                onError(null)
-                                Thread {
-                                    runCatching { api.deleteEvent(id) }
-                                        .onSuccess {
-                                            runOnMain {
-                                                deleting = false
-                                                rows.removeAll { it.cleanString("id") == id }
-                                            }
-                                        }
-                                        .onFailure {
-                                            runOnMain {
-                                                deleting = false
-                                                onError(it.message)
-                                            }
-                                        }
-                                }.start()
-                            },
-                        ) { Text(if (deleting) "Deleting..." else "Delete event") }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private val RECURRENCE_OPTIONS = listOf(
-    null to "Does not repeat",
-    "daily" to "Daily",
-    "weekly" to "Weekly",
-    "monthly" to "Monthly",
-    "yearly" to "Yearly",
-)
-
-private fun recurrenceLabel(value: String): String =
-    when (value) {
-        "daily" -> "Repeats daily"
-        "weekly" -> "Repeats weekly"
-        "monthly" -> "Repeats monthly"
-        "yearly" -> "Repeats yearly"
-        else -> "Repeats"
-    }
-
-/** All-day events are stored at UTC midnight of their date, as the web app does. */
-private fun allDayIso(date: LocalDate): String = "${date}T00:00:00.000Z"
-
-/** The calendar date of an all-day timestamp (its UTC date), independent of the phone's timezone. */
-private fun allDayDate(iso: String): LocalDate? = runCatching { LocalDate.parse(iso.take(10)) }.getOrNull()
-
-@Composable
-private fun EventEditor(api: JmailApi, event: JSONObject? = null, initialDay: LocalDate? = null, close: () -> Unit, done: (JSONObject) -> Unit) {
-    val context = LocalContext.current
-    val defaultStart = remember(initialDay) {
-        if (initialDay == null) {
-            Instant.now().plus(1, ChronoUnit.HOURS).truncatedTo(ChronoUnit.HOURS)
-        } else {
-            initialDay.atTime(9, 0).atZone(ZoneId.systemDefault()).toInstant()
-        }
-    }
-    val eventId = event?.cleanString("id")
-    val initialAllDay = event?.optBoolean("allDay") ?: false
-    val initialStartsAt = event?.cleanString("startsAt") ?: defaultStart.toString()
-    val initialEndsAt = event?.cleanString("endsAt") ?: defaultStart.plus(1, ChronoUnit.HOURS).toString()
-    val initialStartLocal = remember(eventId) { eventLocalDateTime(initialStartsAt, defaultStart) }
-    val initialEndLocal = remember(eventId) { eventLocalDateTime(initialEndsAt, defaultStart.plus(1, ChronoUnit.HOURS)) }
-    var title by remember(eventId) { mutableStateOf(event?.cleanString("title").orEmpty()) }
-    var startDate by remember(eventId) {
-        mutableStateOf(if (initialAllDay) allDayDate(initialStartsAt) ?: initialStartLocal.toLocalDate() else initialStartLocal.toLocalDate())
-    }
-    var startTime by remember(eventId) { mutableStateOf(initialStartLocal.toLocalTime().truncatedTo(ChronoUnit.MINUTES)) }
-    var endDate by remember(eventId) {
-        mutableStateOf(
-            if (initialAllDay) {
-                // Stored end is exclusive (the day after the last day).
-                allDayDate(initialEndsAt)?.minusDays(1)?.let { if (it.isBefore(startDate)) startDate else it } ?: startDate
-            } else {
-                initialEndLocal.toLocalDate()
-            },
-        )
-    }
-    var endTime by remember(eventId) { mutableStateOf(initialEndLocal.toLocalTime().truncatedTo(ChronoUnit.MINUTES)) }
-    var location by remember(eventId) { mutableStateOf(event?.cleanString("location").orEmpty()) }
-    var description by remember(eventId) { mutableStateOf(event?.cleanString("description").orEmpty()) }
-    val seriesRecurrence = event?.cleanString("recurrence")
-    var recurrence by remember(eventId) { mutableStateOf(seriesRecurrence) }
-    var reminderMinutes by remember(eventId) {
-        mutableStateOf(if (event == null || event.isNull("reminderMinutes")) null else event.optInt("reminderMinutes"))
-    }
-    var status by remember { mutableStateOf<String?>(null) }
-    var saving by remember { mutableStateOf(false) }
-    var allDay by remember(eventId) { mutableStateOf(initialAllDay) }
-    var picker by remember { mutableStateOf<EventPickerTarget?>(null) }
-    var repeatMenuOpen by remember { mutableStateOf(false) }
-    var reminderMenuOpen by remember { mutableStateOf(false) }
-    val dateFmt = remember { DateTimeFormatter.ofPattern("EEE, MMM d, yyyy") }
-    val timeFmt = remember(TimeFormat.use24Hour) { DateTimeFormatter.ofPattern(timePattern(TimeFormat.use24Hour)) }
-
-    // New events start with the user's preferred reminder (Settings in the web app).
-    LaunchedEffect(eventId) {
-        if (event != null) return@LaunchedEffect
-        reminderMinutes = 15
-        runCatching { withContext(Dispatchers.IO) { api.prefs() } }.onSuccess { prefs ->
-            val notifications = prefs.optJSONObject("notifications") ?: return@onSuccess
-            if (notifications.has("defaultReminderMinutes")) {
-                reminderMinutes =
-                    if (notifications.isNull("defaultReminderMinutes")) null else notifications.optInt("defaultReminderMinutes")
-            }
-        }
-    }
-
-    fun save() {
-        val titleText = title.trim()
-        if (titleText.isBlank()) {
-            status = "Enter an event title."
-            return
-        }
-        val zone = ZoneId.systemDefault()
-        val startsAt: String
-        val endsAt: String
-        if (allDay) {
-            if (endDate.isBefore(startDate)) {
-                status = "End date must not be before the start date."
-                return
-            }
-            startsAt = allDayIso(startDate)
-            endsAt = allDayIso(endDate.plusDays(1))
-        } else {
-            val start = LocalDateTime.of(startDate, startTime).atZone(zone).toInstant()
-            val end = LocalDateTime.of(endDate, endTime).atZone(zone).toInstant()
-            if (!end.isAfter(start)) {
-                status = "End time must be after the start time."
-                return
-            }
-            startsAt = start.toString()
-            endsAt = end.toString()
-        }
-        if (event != null && eventId == null) {
-            status = "Event is missing its ID."
-            return
-        }
-        val input = EventInput(
-            title = titleText,
-            description = description.trim(),
-            location = location.trim(),
-            startsAt = startsAt,
-            endsAt = endsAt,
-            allDay = allDay,
-            recurrence = recurrence,
-            reminderMinutes = reminderMinutes,
-            keepRecurrence = seriesRecurrence != null,
-        )
-        saving = true
-        status = "Saving..."
-        Thread {
-            runCatching {
-                if (eventId == null) api.createEvent(input) else api.updateEvent(eventId, input)
-            }
-                .onSuccess {
-                    ReminderScheduler.syncAsync(context)
-                    runOnMain { done(it) }
-                }
-                .onFailure {
-                    runOnMain {
-                        saving = false
-                        status = it.message
-                    }
-                }
-        }.start()
-    }
-
-    fun stopRepeating() {
-        val id = eventId ?: return
-        saving = true
-        status = "Stopping repetition..."
-        Thread {
-            runCatching { api.stopRecurrence(id) }
-                .onSuccess {
-                    ReminderScheduler.syncAsync(context)
-                    runOnMain {
-                        Toast.makeText(context, "Repetition stopped from this event onward.", Toast.LENGTH_SHORT).show()
-                        done(it)
-                    }
-                }
-                .onFailure {
-                    runOnMain {
-                        saving = false
-                        status = "Could not update recurrence: ${it.message}"
-                    }
-                }
-        }.start()
-    }
-
-    fun exportIcs() {
-        val id = eventId ?: return
-        Thread {
-            runCatching { api.exportEvent(id) }
-                .onSuccess { bytes -> runOnMain { shareAttachment(context, "event.ics", "text/calendar", bytes) } }
-                .onFailure { runOnMain { status = it.message } }
-        }.start()
-    }
-
-    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState())) {
-        Row(
-            Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            IconButton(onClick = close, enabled = !saving) { Icon(Icons.Default.Close, "Cancel") }
-            Text(
-                if (eventId == null) "New event" else "Edit event",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f),
-            )
-            if (eventId != null) {
-                IconButton(onClick = { exportIcs() }, enabled = !saving) { Icon(Icons.Default.Share, "Export .ics") }
-            }
-            TextButton(onClick = { save() }, enabled = !saving) {
-                Text(if (saving) "Saving..." else "Save")
-            }
-        }
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            OutlinedTextField(
-                title, { title = it },
-                Modifier.fillMaxWidth(),
-                enabled = !saving,
-                singleLine = true,
-                label = { Text("Title") },
-                leadingIcon = { Icon(Icons.Default.Edit, null) },
-            )
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(
-                        Icons.Default.Today,
-                        null,
-                        modifier = Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text("All-day", style = MaterialTheme.typography.titleSmall)
-                }
-                Switch(checked = allDay, onCheckedChange = { allDay = it }, enabled = !saving)
-            }
-            EventScheduleRow(
-                label = "Starts",
-                date = startDate.format(dateFmt),
-                time = startTime.format(timeFmt),
-                showTime = !allDay,
-                enabled = !saving,
-                onDate = { picker = EventPickerTarget.StartDate },
-                onTime = { picker = EventPickerTarget.StartTime },
-            )
-            EventScheduleRow(
-                label = "Ends",
-                date = endDate.format(dateFmt),
-                time = endTime.format(timeFmt),
-                showTime = !allDay,
-                enabled = !saving,
-                onDate = { picker = EventPickerTarget.EndDate },
-                onTime = { picker = EventPickerTarget.EndTime },
-            )
-            if (seriesRecurrence != null) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Default.Repeat, null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(recurrenceLabel(seriesRecurrence), modifier = Modifier.weight(1f))
-                    OutlinedButton(onClick = { stopRepeating() }, enabled = !saving) {
-                        Icon(Icons.Default.RepeatOn, null, modifier = Modifier.size(16.dp))
-                        Text("Stop repeating from here", modifier = Modifier.padding(start = 6.dp))
-                    }
-                }
-            } else {
-                Box {
-                    EventChoiceField(
-                        label = "Repeat",
-                        value = RECURRENCE_OPTIONS.firstOrNull { it.first == recurrence }?.second ?: "Does not repeat",
-                        icon = Icons.Default.Repeat,
-                        enabled = !saving,
-                        onClick = { repeatMenuOpen = true },
-                    )
-                    DropdownMenu(expanded = repeatMenuOpen, onDismissRequest = { repeatMenuOpen = false }) {
-                        RECURRENCE_OPTIONS.forEach { (value, label) ->
-                            DropdownMenuItem(text = { Text(label) }, onClick = {
-                                recurrence = value
-                                repeatMenuOpen = false
-                            })
-                        }
-                    }
-                }
-            }
-            Box {
-                EventChoiceField(
-                    label = "Reminder",
-                    value = reminderMinutes?.let { reminderLabel(it) } ?: "No reminder",
-                    icon = Icons.Default.Notifications,
-                    enabled = !saving,
-                    onClick = { reminderMenuOpen = true },
-                )
-                DropdownMenu(expanded = reminderMenuOpen, onDismissRequest = { reminderMenuOpen = false }) {
-                    DropdownMenuItem(text = { Text("No reminder") }, onClick = {
-                        reminderMinutes = null
-                        reminderMenuOpen = false
-                    })
-                    // Keep an imported, non-standard offset selectable.
-                    val options = (REMINDER_MINUTES_OPTIONS + listOfNotNull(reminderMinutes)).distinct().sorted()
-                    options.forEach { minutes ->
-                        DropdownMenuItem(text = { Text(reminderLabel(minutes)) }, onClick = {
-                            reminderMinutes = minutes
-                            reminderMenuOpen = false
-                        })
-                    }
-                }
-            }
-            OutlinedTextField(
-                location, { location = it },
-                Modifier.fillMaxWidth(),
-                enabled = !saving,
-                singleLine = true,
-                label = { Text("Location") },
-                leadingIcon = { Icon(Icons.Default.Place, null) },
-            )
-            OutlinedTextField(
-                description, { description = it },
-                Modifier.fillMaxWidth().heightIn(min = 120.dp),
-                enabled = !saving,
-                minLines = 4,
-                label = { Text("Description") },
-                leadingIcon = { Icon(Icons.AutoMirrored.Filled.Notes, null) },
-            )
-            status?.let {
-                Text(it, color = if (saving) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
-            }
-        }
-    }
-
-    when (picker) {
-        EventPickerTarget.StartDate -> DatePickerModal(startDate, { picker = null }) {
-            startDate = it
-            if (endDate.isBefore(startDate)) endDate = startDate
-            picker = null
-        }
-        EventPickerTarget.StartTime -> TimePickerModal(startTime, { picker = null }) { startTime = it; picker = null }
-        EventPickerTarget.EndDate -> DatePickerModal(endDate, { picker = null }) { endDate = it; picker = null }
-        EventPickerTarget.EndTime -> TimePickerModal(endTime, { picker = null }) { endTime = it; picker = null }
-        null -> {}
-    }
-}
-
-@Composable
-private fun EventChoiceField(label: String, value: String, icon: ImageVector, enabled: Boolean, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(4.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            Column(Modifier.weight(1f)) {
-                Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(value, style = MaterialTheme.typography.bodyLarge)
-            }
-            Icon(Icons.Default.ArrowDropDown, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
-private enum class EventPickerTarget { StartDate, StartTime, EndDate, EndTime }
-
-@Composable
-private fun EventScheduleRow(
-    label: String,
-    date: String,
-    time: String,
-    showTime: Boolean,
-    enabled: Boolean,
-    onDate: () -> Unit,
-    onTime: () -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(
-                Icons.Default.AccessTime,
-                null,
-                modifier = Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(label, style = MaterialTheme.typography.titleSmall)
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onDate, enabled = enabled, modifier = Modifier.weight(2f)) { Text(date) }
-            if (showTime) {
-                OutlinedButton(onClick = onTime, enabled = enabled, modifier = Modifier.weight(1f)) { Text(time) }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun DatePickerModal(initial: LocalDate, onDismiss: () -> Unit, onConfirm: (LocalDate) -> Unit) {
-    val state = rememberDatePickerState(
-        initialSelectedDateMillis = initial.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
-    )
-    DatePickerDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = {
-            TextButton(onClick = {
-                val millis = state.selectedDateMillis
-                if (millis == null) onDismiss()
-                else onConfirm(Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate())
-            }) { Text("OK") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    ) {
-        DatePicker(state = state)
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun TimePickerModal(initial: LocalTime, onDismiss: () -> Unit, onConfirm: (LocalTime) -> Unit) {
-    val state = rememberTimePickerState(
-        initialHour = initial.hour,
-        initialMinute = initial.minute,
-        is24Hour = TimeFormat.use24Hour,
-    )
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = { TextButton(onClick = { onConfirm(LocalTime.of(state.hour, state.minute)) }) { Text("OK") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-        text = {
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                TimePicker(state = state)
-            }
-        },
-    )
-}
-
-@Composable
-private fun JsonListScreen(api: JmailApi, emptyText: String, loader: () -> JSONArray) {
-    val rows = remember { mutableStateListOf<JSONObject>() }
-    LaunchedEffect(api) { runCatching { withContext(Dispatchers.IO) { loader() } }.onSuccess { rows.replace(it) } }
-    LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (rows.isEmpty()) item { Text(emptyText) }
-        items(rows) { row ->
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp)) {
-                    Text(row.optString("displayName", row.optString("title", "Untitled")), style = MaterialTheme.typography.titleMedium)
-                    Text(row.optString("email", row.optString("startsAt", "")))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SettingsScreen(api: JmailApi, registerPush: () -> Unit, onThemeChanged: (Boolean) -> Unit, logout: () -> Unit) {
     var darkTheme by remember { mutableStateOf(api.darkTheme) }
     var notificationsEnabled by remember { mutableStateOf(api.notificationsEnabled) }
     var profile by remember { mutableStateOf<JSONObject?>(null) }
@@ -4809,6 +3969,14 @@ private fun SettingsScreen(api: JmailApi, registerPush: () -> Unit, onThemeChang
                 )
             }
         }
+        SettingsCard(Icons.Default.Lock, "Encryption") {
+            Text(
+                "Sign and encrypt mail with OpenPGP. Your keys are used on this phone; the server never sees their password.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(onClick = manageKeys) { Text("Keys and settings") }
+        }
         SettingsCard(Icons.Default.DarkMode, "Appearance") {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -4891,12 +4059,12 @@ private fun SettingsCard(icon: ImageVector, title: String, content: @Composable 
     }
 }
 
-private fun MutableList<JSONObject>.replace(array: JSONArray) {
+internal fun MutableList<JSONObject>.replace(array: JSONArray) {
     clear()
     addAll(array.objects())
 }
 
-private fun JSONArray.objects(): List<JSONObject> =
+internal fun JSONArray.objects(): List<JSONObject> =
     List(length()) { index -> optJSONObject(index) }.filterNotNull()
 
 private fun JSONObject.messagePageItems(): JSONArray = optJSONArray("messages") ?: JSONArray()
@@ -4977,7 +4145,7 @@ private fun folderDisplayName(path: String): String {
     }
 }
 
-private fun JSONObject.cleanString(key: String): String? {
+internal fun JSONObject.cleanString(key: String): String? {
     if (isNull(key)) return null
     return optString(key).takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
 }
@@ -4987,6 +4155,10 @@ private fun JSONObject.accountLabel(): String = cleanString("displayName") ?: cl
 private fun JSONObject.contactTitle(): String = cleanString("displayName") ?: cleanString("email") ?: "Untitled contact"
 
 private fun hostWithPort(host: String, port: Int): String = if (port > 0) "$host:$port" else host
+
+/** The addresses in comma or semicolon separated fields. */
+private fun recipientList(vararg fields: String): List<String> =
+    fields.flatMap { it.split(',', ';') }.map { it.trim() }.filter { it.isNotBlank() }.distinct()
 
 private fun invalidRecipients(value: String): List<String> =
     value
@@ -5010,14 +4182,14 @@ private fun addressLine(label: String, addresses: JSONArray?): String {
     return "$label: ${values.joinToString(", ")}"
 }
 
-private fun formatBytes(bytes: Long): String =
+internal fun formatBytes(bytes: Long): String =
     when {
         bytes >= 1024L * 1024L -> "${bytes / (1024L * 1024L)} MB"
         bytes >= 1024L -> "${bytes / 1024L} KB"
         else -> "$bytes B"
     }
 
-private fun shareAttachment(context: Context, filename: String, contentType: String, bytes: ByteArray) {
+internal fun shareAttachment(context: Context, filename: String, contentType: String, bytes: ByteArray) {
     val safeName = filename.replace(Regex("[^A-Za-z0-9._ -]"), "_").ifBlank { "attachment" }
     val dir = File(context.cacheDir, "attachments").apply { mkdirs() }
     val file = File(dir, safeName).apply { writeBytes(bytes) }
@@ -5040,96 +4212,17 @@ private fun stripHtml(value: String): String =
         .replace("&lt;", "<")
         .replace("&gt;", ">")
 
-private fun calendarShift(anchor: LocalDate, mode: CalendarMode, amount: Long): LocalDate =
-    when (mode) {
-        CalendarMode.Agenda -> anchor.plusDays(amount)
-        CalendarMode.Week -> anchor.plusWeeks(amount)
-        CalendarMode.Month -> anchor.plusMonths(amount)
-    }
-
-private fun calendarTitle(anchor: LocalDate, mode: CalendarMode): String =
-    when (mode) {
-        CalendarMode.Agenda -> "Upcoming"
-        CalendarMode.Week -> {
-            val days = weekDays(anchor)
-            "Week · ${days.first().format(DateTimeFormatter.ofPattern("MMM d"))} - ${days.last().format(DateTimeFormatter.ofPattern("MMM d"))}"
-        }
-        CalendarMode.Month -> YearMonth.from(anchor).format(DateTimeFormatter.ofPattern("MMMM yyyy"))
-    }
-
-private fun weekDays(anchor: LocalDate): List<LocalDate> {
-    val start = anchor.minusDays(((anchor.dayOfWeek.value + 6) % 7).toLong())
-    return List(7) { start.plusDays(it.toLong()) }
+/** The text to quote from a message: what is shown of it, so nothing of one that isn't decrypted yet. */
+private fun quotableText(message: JSONObject, opened: OpenedMessage?): String = when {
+    opened != null -> opened.text?.ifBlank { null } ?: stripHtml(opened.html.orEmpty())
+    pgpKind(message) == PgpKind.Encrypted -> ""
+    else -> message.cleanString("text") ?: stripHtml(message.cleanString("html").orEmpty())
 }
 
-private fun monthWeeks(anchor: LocalDate): List<List<LocalDate>> {
-    val first = YearMonth.from(anchor).atDay(1)
-    val start = first.minusDays(((first.dayOfWeek.value + 6) % 7).toLong())
-    return List(6) { week -> List(7) { day -> start.plusDays((week * 7 + day).toLong()) } }
-}
-
-/** Events on a day, including multi-day ones that span it (same rule as the web app's eventOccursOn). */
-private fun eventsForDay(events: List<JSONObject>, day: LocalDate): List<JSONObject> =
-    events.filter { eventOccursOn(it, day) }
-
-private fun eventOccursOn(event: JSONObject, day: LocalDate): Boolean {
-    if (event.optBoolean("allDay")) {
-        val start = allDayDate(event.optString("startsAt")) ?: return false
-        val end = allDayDate(event.optString("endsAt")) ?: start.plusDays(1)
-        return !day.isBefore(start) && day.isBefore(maxOf(end, start.plusDays(1)))
-    }
-    return runCatching {
-        val zone = ZoneId.systemDefault()
-        val dayStart = day.atStartOfDay(zone).toInstant()
-        val dayEnd = day.plusDays(1).atStartOfDay(zone).toInstant()
-        val start = Instant.parse(event.optString("startsAt"))
-        val end = Instant.parse(event.optString("endsAt"))
-        start.isBefore(dayEnd) && (end.isAfter(dayStart) || (start == end && !start.isBefore(dayStart)))
-    }.getOrDefault(false)
-}
-
-private fun eventDate(event: JSONObject): LocalDate? {
-    if (event.optBoolean("allDay")) return allDayDate(event.optString("startsAt"))
-    return runCatching {
-        Instant.parse(event.optString("startsAt"))
-            .atZone(ZoneId.systemDefault())
-            .toLocalDate()
-    }.getOrNull()
-}
-
-private fun eventLocalDateTime(value: String, fallback: Instant): LocalDateTime =
-    runCatching {
-        Instant.parse(value).atZone(ZoneId.systemDefault()).toLocalDateTime()
-    }.getOrDefault(fallback.atZone(ZoneId.systemDefault()).toLocalDateTime())
-
-private fun formatEventTime(event: JSONObject): String {
-    val start = event.optString("startsAt")
-    val end = event.optString("endsAt")
-    return runCatching {
-        val zone = ZoneId.systemDefault()
-        if (event.optBoolean("allDay")) {
-            val dateFmt = DateTimeFormatter.ofPattern("EEE, MMM d")
-            val first = allDayDate(start)!!
-            val lastDay = (allDayDate(end) ?: first.plusDays(1)).minusDays(1)
-            if (lastDay <= first) {
-                "All day · ${first.format(dateFmt)}"
-            } else {
-                "All day · ${first.format(dateFmt)} - ${lastDay.format(dateFmt)}"
-            }
-        } else {
-            val startZdt = Instant.parse(start).atZone(zone)
-            val formatter = DateTimeFormatter.ofPattern("EEE, MMM d · ${timePattern(TimeFormat.use24Hour)}")
-            val startText = startZdt.format(formatter)
-            val endText = Instant.parse(end).atZone(zone).format(DateTimeFormatter.ofPattern(timePattern(TimeFormat.use24Hour)))
-            "$startText - $endText"
-        }
-    }.getOrDefault("Invalid event time")
-}
-
-private fun replyDraft(message: JSONObject, folder: String, uid: Int): ComposeDraft {
+private fun replyDraft(message: JSONObject, folder: String, uid: Int, opened: OpenedMessage?): ComposeDraft {
     val from = message.optJSONArray("from")?.optJSONObject(0)?.optString("address").orEmpty()
     val subject = prefixedSubject(message.optString("subject"), "Re:")
-    val quoted = message.optString("text").ifBlank { stripHtml(message.optString("html")) }
+    val quoted = quotableText(message, opened)
     val to = message.optJSONArray("to")?.objects().orEmpty().map { it.optString("address") }
     return ComposeDraft(
         to = replyRecipients(from, to, MailSettings.selfEmail),
@@ -5138,18 +4231,21 @@ private fun replyDraft(message: JSONObject, folder: String, uid: Int): ComposeDr
             quoted.lines().joinToString("\n> "),
         inReplyToUid = uid,
         inReplyToFolder = folder,
+        security = Pgp.securityForAnswer(pgpKind(message)),
     )
 }
 
-private fun forwardDraft(message: JSONObject): ComposeDraft {
+private fun forwardDraft(message: JSONObject, opened: OpenedMessage?): ComposeDraft {
     val subject = prefixedSubject(message.optString("subject"), "Fwd:")
-    val body = message.optString("text").ifBlank { stripHtml(message.optString("html")) }
+    val body = quotableText(message, opened)
     return ComposeDraft(
         subject = subject,
         body = "\n\n---------- Forwarded message ----------\n" +
             "From: ${addressLine("", message.optJSONArray("from")).removePrefix(": ").trim()}\n" +
             "Date: ${message.optString("date")}\n" +
             "Subject: ${message.optString("subject")}\n\n$body",
+        attachments = opened?.attachments.orEmpty(),
+        security = Pgp.securityForAnswer(pgpKind(message)),
     )
 }
 

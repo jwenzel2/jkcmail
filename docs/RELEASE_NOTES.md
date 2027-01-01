@@ -1,5 +1,33 @@
 # jmailandroid Release Notes
 
+## Unreleased
+
+### New
+
+- OpenPGP: sign and encrypt messages and their attachments, and read and check those of others. Keys
+  are created or imported under Settings > Encryption and shared with the web app. The password of a
+  private key never leaves the phone.
+- The Encryption settings also find other people's keys on keyservers, publish yours, save backups,
+  and choose what happens to new messages by default.
+- Hold a day in the calendar to create an event on it. In the Week and Day views, hold an empty spot
+  to start at that time, and drag to choose how long it lasts.
+- A Day view, and Week and Day by the hour: overlapping events sit side by side and a line marks the
+  current time.
+
+### Changed
+
+- The Month view shows event titles, with events of several days as one bar, and the selected day's
+  events below. Swipe to change month, week or day; tap the title to go to a date.
+- Agenda lists everything coming up instead of only today.
+- Tapping an event shows its details first, with Edit, Share and Delete. Deleting a repeating event
+  asks whether to delete only that one or all following ones too.
+- The calendar starts weeks on the day chosen in the web app and opens in the view used last.
+
+### Deployment Notes
+
+- OpenPGP needs the matching jmail server (commit `70e13be` or later). With an older server the
+  encryption settings stay unavailable; everything else works.
+
 ## 0.4.0
 
 ### New

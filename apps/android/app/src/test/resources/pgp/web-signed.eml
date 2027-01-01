@@ -1,0 +1,46 @@
+From: web@example.org
+To: web@example.org
+Subject: Hi
+MIME-Version: 1.0
+Content-Type: multipart/signed; micalg=pgp-sha512; protocol="application/pgp-signature"; boundary="outer"
+
+--outer
+Content-Type: multipart/mixed; boundary="b1"
+
+--b1
+Content-Type: multipart/alternative; boundary="b2"
+
+--b2
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Gr=C3=BC=C3=9Fe
+--b2
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<p onclick=3D"x()">Gr=C3=BC=C3=9Fe</p><script>alert(1)</script>
+--b2--
+
+--b1
+Content-Type: text/plain; name="note.txt"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename*=UTF-8''n%C3%B6te.txt
+
+aGVsbG8=
+--b1--
+
+--outer
+Content-Type: application/pgp-signature
+
+-----BEGIN PGP SIGNATURE-----
+
+wrsEABYKAG0Fgms26/EJEM/Is/QOvqi1RRQAAAAAABwAIHNhbHRAbm90YXRp
+b25zLm9wZW5wZ3Bqcy5vcmfioYvizmBxteFNyHmqdgHqZmylT35NvFhhea9Y
+I7FYQxYhBKatADT71mte59RlPM/Is/QOvqi1AAD3IQEAoz+xu8+fU93uRdgk
+y0gTwXciWqpMOQM8z4f2zczlTbIA/1O9mx+EEePlfj8X1QoFoGQnNsokwq6p
+ijtlPF9RZJQF
+=6ZVy
+-----END PGP SIGNATURE-----
+
+--outer--

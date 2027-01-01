@@ -16,7 +16,9 @@ login, mail, contacts, calendar, and push device registration.
 - Compose, reply, and forward flows with basic client-side validation.
 - Attachment download/share through Android `FileProvider`.
 - Contacts list, search, detail view, create/edit, and multi-select delete.
-- Calendar agenda, week, and month views with create/edit/delete event support.
+- Calendar month, week, day, and agenda views with create/edit/delete event support; hold a day or an
+  hour to add an event there.
+- OpenPGP signing, encryption, and key management, with keys shared with the web app.
 - Dark theme setting and blue Material color scheme.
 - Firebase Cloud Messaging registration hooks for mail push notifications.
 

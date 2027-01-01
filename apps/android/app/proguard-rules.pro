@@ -5,7 +5,13 @@
 # and Browser ship their own consumer rules, and manifest-declared components
 # (JmailApplication, MainActivity, JmailMessagingService) are kept automatically by AGP.
 #
-# Add app-specific keep rules below if you introduce reflection (e.g. a JSON mapper) later.
+# OpenPGP does use reflection: Bouncy Castle's provider looks up its algorithms by class name.
+-keep class org.bouncycastle.jcajce.provider.** { *; }
+-keep class org.bouncycastle.jce.provider.** { *; }
+
+# Parts of Bouncy Castle and slf4j that Android doesn't have and the app never reaches.
+-dontwarn javax.naming.**
+-dontwarn org.slf4j.impl.StaticLoggerBinder
 
 # Keep line numbers and source file names for readable crash reports (the .mapping file is
 # generated automatically and bundled for Play deobfuscation).

@@ -38,6 +38,9 @@ data class EventInput(
             .put("reminderMinutes", reminderMinutes ?: JSONObject.NULL)
 }
 
+/** An error the server answered with. */
+class ApiError(val status: Int, message: String) : IllegalStateException(message)
+
 /** Matches shown per search category before "Load more". */
 const val SEARCH_PAGE_SIZE = 20
 
@@ -57,6 +60,16 @@ class JmailApi(private val session: SessionStore) {
     /** The conversation grouping preference as last fetched or saved. */
     val groupConversations: Boolean
         get() = session.groupConversations
+
+    /** The first day of the week as last fetched; 0 is Sunday. */
+    val weekStart: Int
+        get() = session.weekStart
+
+    var calendarView: String?
+        get() = session.calendarView
+        set(value) {
+            session.calendarView = value
+        }
 
     var notificationsEnabled: Boolean
         get() = session.notificationsEnabled
@@ -159,6 +172,18 @@ class JmailApi(private val session: SessionStore) {
         val attachmentPartId = requireNotBlank(partId, "Attachment is missing its part ID.")
         return requestBytes("/api/mail/message/${encode(folder)}/$uid/attachment/${encode(attachmentPartId)}")
     }
+    /** The message exactly as it was received. */
+    fun messageSource(folder: String, uid: Int): ByteArray =
+        requestBytes("/api/mail/message/${encode(folder)}/$uid/source.eml")
+
+    fun pgpKeys(): JSONArray = arrayField(request("/api/pgp/keys"), "keys")
+    /** Adds a key or updates parts of one; whatever [body] leaves out is kept. */
+    fun savePgpKey(fingerprint: String, body: JSONObject): JSONObject =
+        request("/api/pgp/keys/${encode(fingerprint)}", "PUT", body)
+    fun deletePgpKey(fingerprint: String): JSONObject = request("/api/pgp/keys/${encode(fingerprint)}", "DELETE")
+    /** Changes some of the preferences and returns all of them. */
+    fun savePgpPrefs(patch: JSONObject): JSONObject = request("/api/prefs", "PATCH", JSONObject().put("pgp", patch))
+
     fun action(folder: String, uid: Int, action: String, targetFolder: String? = null): JSONObject =
         action(folder, listOf(uid), action, targetFolder)
     fun action(folder: String, uids: List<Int>, action: String, targetFolder: String? = null): JSONObject {
@@ -186,6 +211,8 @@ class JmailApi(private val session: SessionStore) {
         inReplyToUid: Int? = null,
         inReplyToFolder: String? = null,
         attachments: List<OutgoingAttachment> = emptyList(),
+        /** The body signed or encrypted; [text] and [attachments] must then be empty. */
+        pgp: JSONObject? = null,
     ): JSONObject =
         request(
             "/api/mail/send",
@@ -197,6 +224,7 @@ class JmailApi(private val session: SessionStore) {
                 .put("subject", subject)
                 .put("text", text)
                 .put("html", JSONObject.NULL)
+                .apply { if (pgp != null) put("pgp", pgp) }
                 .put("inReplyToUid", inReplyToUid ?: JSONObject.NULL)
                 .put("inReplyToFolder", inReplyToFolder ?: JSONObject.NULL)
                 .put(
@@ -278,11 +306,12 @@ class JmailApi(private val session: SessionStore) {
         )
     fun prefs(): JSONObject = request("/api/prefs")
 
-    /** Fetches the account's preferences and caches [use24HourTime] and [groupConversations]. */
+    /** Fetches the account's preferences and caches the ones with a property here. */
     fun loadPrefs() {
         val prefs = prefs()
         // Anything but "24h" means 12-hour.
         session.use24HourTime = prefs.optJSONObject("appearance")?.optString("timeFormat") == "24h"
+        session.weekStart = prefs.optJSONObject("appearance")?.optInt("weekStart", 0) ?: 0
         session.groupConversations = prefs.optJSONObject("mailbox")?.optBoolean("conversations", true) ?: true
     }
 
@@ -375,7 +404,7 @@ class JmailApi(private val session: SessionStore) {
         val bytes = responseBytes(connection)
         if (connection.responseCode !in 200..299) {
             if (connection.responseCode == 401) expireSession()
-            error(apiError(connection.responseCode, bytes.toString(Charsets.UTF_8)))
+            throw apiError(connection.responseCode, bytes.toString(Charsets.UTF_8))
         }
         return bytes
     }
@@ -410,7 +439,7 @@ class JmailApi(private val session: SessionStore) {
             if (connection.responseCode == 404 && connection.url.toString().endsWith("/api/v1/compatibility")) {
                 error("This server does not expose the jmail mobile API yet. Deploy the updated jmail-api and proxy /api/v1/* to it.")
             }
-            error(apiError(connection.responseCode, text))
+            throw apiError(connection.responseCode, text)
         }
         return text
     }
@@ -440,7 +469,7 @@ class JmailApi(private val session: SessionStore) {
         error(message)
     }
 
-    private fun apiError(statusCode: Int, text: String): String {
+    private fun apiError(statusCode: Int, text: String): ApiError {
         val trimmed = text.trim()
         val serverMessage = runCatching {
             JSONObject(trimmed).let { body ->
@@ -449,6 +478,9 @@ class JmailApi(private val session: SessionStore) {
                     .ifBlank { body.optString("code") }
             }
         }.getOrNull()
-        return "HTTP $statusCode: ${serverMessage?.takeIf { it.isNotBlank() } ?: trimmed.ifBlank { "Request failed" }}"
+        return ApiError(
+            statusCode,
+            "HTTP $statusCode: ${serverMessage?.takeIf { it.isNotBlank() } ?: trimmed.ifBlank { "Request failed" }}",
+        )
     }
 }

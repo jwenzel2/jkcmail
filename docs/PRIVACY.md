@@ -15,9 +15,15 @@ display and transmit:
 - calendar events
 - mail account settings entered in the app
 - Firebase Cloud Messaging device token, if push notifications are enabled
+- OpenPGP keys, if the user sets up encryption
 
 The app stores its mobile session token locally using Android preferences with Android Keystore
 encryption for the token value.
+
+OpenPGP messages are signed, encrypted, decrypted and checked on the phone. The jmail server stores the
+user's keyring; private keys are encrypted with the user's password before they are uploaded, and the
+password is never sent or stored. Unlocked keys are only kept in memory. The server still sees the
+subject, sender and recipients of encrypted messages.
 
 ## Data Sharing
 
@@ -26,6 +32,8 @@ The app communicates with:
 - the configured jmail server for login, mail, contacts, calendar, and device registration
 - the configured Keycloak/OIDC identity provider during sign-in
 - Firebase Cloud Messaging when push notification support is configured
+- the enabled OpenPGP keyservers, only when the user searches for a key or publishes their own. They see
+  the phone's IP address and the address or key searched for; published keys are public
 
 The app does not include advertising or analytics SDKs.
 

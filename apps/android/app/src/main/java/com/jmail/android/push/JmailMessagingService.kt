@@ -31,6 +31,7 @@ class JmailMessagingService : FirebaseMessagingService() {
         if (message.data["type"] == "calendar") {
             // An event or reminder changed (possibly in the web app): reschedule.
             ReminderScheduler.syncAsync(this)
+            MailEvents.notifyCalendarChanged()
             return
         }
         if (message.data["type"].let { it == null || it == "mail" }) {
